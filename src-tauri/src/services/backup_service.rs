@@ -1,0 +1,1056 @@
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use rusqlite::{Connection, OpenFlags, backup::Backup};
+use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+use crate::database::AppDatabase;
+
+const BACKUP_FORMAT_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: i32 = 2;
+const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 50_002;
+const MAX_ATTACHMENT_COUNT: usize = 50_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupManifest {
+    format_version: u32,
+    created_at: String,
+    application_version: String,
+    database_schema_version: i32,
+    attachment_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupInfo {
+    pub format_version: u32,
+    pub created_at: String,
+    pub application_version: String,
+    pub database_schema_version: i32,
+    pub attachment_count: usize,
+    pub archive_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupOperationResult {
+    pub completed_at: String,
+    pub attachment_count: usize,
+    pub backup_path: String,
+    pub safety_backup_path: Option<String>,
+}
+
+struct WorkDirectory {
+    path: PathBuf,
+    preserve: bool,
+}
+
+impl WorkDirectory {
+    fn create(parent: &Path) -> Result<Self, String> {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Falha ao preparar diretório temporário: {error}"))?;
+        let path = parent.join(format!(".opd-work-{}", Uuid::new_v4()));
+        fs::create_dir(&path)
+            .map_err(|error| format!("Falha ao criar diretório temporário: {error}"))?;
+        Ok(Self {
+            path,
+            preserve: false,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn preserve(&mut self) {
+        self.preserve = true;
+    }
+}
+
+impl Drop for WorkDirectory {
+    fn drop(&mut self) {
+        if !self.preserve {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+pub fn export(db: &AppDatabase, requested_path: &str) -> Result<BackupOperationResult, String> {
+    let destination = validate_export_path(requested_path)?;
+    let data_dir = data_directory(db)?;
+    let work = WorkDirectory::create(&data_dir)?;
+    let database_snapshot = work.path().join("database.sqlite");
+    snapshot_database(db, &database_snapshot)?;
+
+    let temporary_path = destination
+        .parent()
+        .ok_or_else(|| "O destino do backup não possui uma pasta válida.".to_string())?
+        .join(format!(".opd-export-{}.tmp", Uuid::new_v4()));
+    let mut temporary_file = TemporaryFile::new(temporary_path.clone());
+    let attachment_root = data_dir.join("attachments");
+    let manifest = write_archive(&temporary_path, &database_snapshot, &attachment_root)?;
+    publish_file(&temporary_path, &destination)?;
+    temporary_file.disarm();
+
+    Ok(BackupOperationResult {
+        completed_at: current_timestamp()?,
+        attachment_count: manifest.attachment_count,
+        backup_path: destination.to_string_lossy().to_string(),
+        safety_backup_path: None,
+    })
+}
+
+pub fn inspect(db: &AppDatabase, requested_path: &str) -> Result<BackupInfo, String> {
+    let archive_path = validate_import_path(requested_path)?;
+    let data_dir = data_directory(db)?;
+    let work = WorkDirectory::create(&data_dir)?;
+    extract_and_validate(&archive_path, work.path())
+}
+
+pub fn restore(db: &AppDatabase, requested_path: &str) -> Result<BackupOperationResult, String> {
+    let archive_path = validate_import_path(requested_path)?;
+    let data_dir = data_directory(db)?;
+    let mut work = WorkDirectory::create(&data_dir)?;
+    let incoming = work.path().join("incoming");
+    fs::create_dir(&incoming)
+        .map_err(|error| format!("Falha ao criar área temporária de restauração: {error}"))?;
+    let info = extract_and_validate(&archive_path, &incoming)?;
+
+    let database_snapshot = work.path().join("previous-database.sqlite");
+    snapshot_database(db, &database_snapshot)?;
+
+    let backup_dir = data_dir.join("backups");
+    create_managed_directory(&data_dir, &backup_dir)?;
+    let safety_backup_path = backup_dir.join(format!("pre-restore-{}.opd", Uuid::new_v4()));
+    let safety_temporary_path = backup_dir.join(format!(".opd-pre-restore-{}.tmp", Uuid::new_v4()));
+    let mut safety_temporary_file = TemporaryFile::new(safety_temporary_path.clone());
+    let safety_manifest = write_archive(
+        &safety_temporary_path,
+        &database_snapshot,
+        &data_dir.join("attachments"),
+    )?;
+    if safety_manifest.database_schema_version != CURRENT_SCHEMA_VERSION {
+        return Err(
+            "O banco atual não está em uma versão compatível para criar o backup de segurança."
+                .to_string(),
+        );
+    }
+    publish_file(&safety_temporary_path, &safety_backup_path)?;
+    safety_temporary_file.disarm();
+
+    let live_attachments = data_dir.join("attachments");
+    reject_symlink_if_present(&live_attachments, "diretório de anexos")?;
+    let previous_attachments = work.path().join("previous-attachments");
+    let failed_attachments = work.path().join("failed-attachments");
+    let had_previous_attachments = live_attachments.exists();
+
+    if had_previous_attachments {
+        fs::rename(&live_attachments, &previous_attachments).map_err(|error| {
+            format!("Falha ao preparar os anexos atuais para restauração: {error}")
+        })?;
+    }
+    if let Err(error) = fs::rename(incoming.join("attachments"), &live_attachments) {
+        let rollback = restore_previous_attachments(
+            &live_attachments,
+            &previous_attachments,
+            &failed_attachments,
+            had_previous_attachments,
+        );
+        return match rollback {
+            Ok(()) => Err(format!("Falha ao instalar os anexos do backup: {error}")),
+            Err(rollback_error) => {
+                work.preserve();
+                Err(format!(
+                    "Falha ao instalar os anexos do backup: {error}. A recuperação dos anexos também falhou: {rollback_error}. Os dados temporários foram preservados em {}.",
+                    work.path().display()
+                ))
+            }
+        };
+    }
+
+    let database_restore = replace_database(db, &incoming.join("database.sqlite"));
+    if let Err(error) = database_restore {
+        let database_rollback = replace_database(db, &database_snapshot);
+        let attachment_rollback = restore_previous_attachments(
+            &live_attachments,
+            &previous_attachments,
+            &failed_attachments,
+            had_previous_attachments,
+        );
+        if database_rollback.is_err() || attachment_rollback.is_err() {
+            work.preserve();
+            return Err(format!(
+                "A restauração falhou: {error}. A recuperação também encontrou falhas (banco: {}; anexos: {}). Os arquivos temporários foram preservados em {}. O backup de segurança está em {}.",
+                database_rollback
+                    .err()
+                    .unwrap_or_else(|| "recuperado".to_string()),
+                attachment_rollback
+                    .err()
+                    .unwrap_or_else(|| "recuperado".to_string()),
+                work.path().display(),
+                safety_backup_path.display()
+            ));
+        }
+        return Err(format!(
+            "A restauração falhou e os dados anteriores foram recuperados: {error}. O backup de segurança está em {}.",
+            safety_backup_path.display()
+        ));
+    }
+
+    Ok(BackupOperationResult {
+        completed_at: current_timestamp()?,
+        attachment_count: info.attachment_count,
+        backup_path: archive_path.to_string_lossy().to_string(),
+        safety_backup_path: Some(safety_backup_path.to_string_lossy().to_string()),
+    })
+}
+
+fn data_directory(db: &AppDatabase) -> Result<PathBuf, String> {
+    db.path
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "O diretório de dados da aplicação é inválido.".to_string())
+}
+
+fn current_timestamp() -> Result<String, String> {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|error| format!("Falha ao formatar a data do backup: {error}"))
+}
+
+fn validate_export_path(requested_path: &str) -> Result<PathBuf, String> {
+    let requested = Path::new(requested_path);
+    let file_name = requested
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .ok_or_else(|| "O caminho de exportação é inválido.".to_string())?;
+    if !requested
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("opd"))
+    {
+        return Err("O arquivo de backup deve usar a extensão .opd.".to_string());
+    }
+    let parent = requested
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = fs::canonicalize(parent).map_err(|error| {
+        format!("A pasta escolhida para o backup não existe ou não pode ser acessada: {error}")
+    })?;
+    let destination = canonical_parent.join(file_name);
+    reject_symlink_if_present(&destination, "arquivo de destino")?;
+    if destination.exists() && !destination.is_file() {
+        return Err("O caminho escolhido já existe e não é um arquivo.".to_string());
+    }
+    Ok(destination)
+}
+
+fn validate_import_path(requested_path: &str) -> Result<PathBuf, String> {
+    let path = Path::new(requested_path);
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("opd"))
+    {
+        return Err("Selecione um arquivo com extensão .opd.".to_string());
+    }
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("Não foi possível acessar o arquivo de backup: {error}"))?;
+    if !metadata.is_file() {
+        return Err("O arquivo selecionado não é um arquivo regular.".to_string());
+    }
+    if metadata.len() > MAX_ARCHIVE_BYTES {
+        return Err("O arquivo de backup excede o limite de tamanho permitido.".to_string());
+    }
+    fs::canonicalize(path)
+        .map_err(|error| format!("Não foi possível validar o caminho do backup: {error}"))
+}
+
+fn reject_symlink_if_present(path: &Path, description: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(format!("O {description} não pode ser um link simbólico."))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Falha ao verificar {description}: {error}")),
+    }
+}
+
+fn create_managed_directory(parent: &Path, path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|error| format!("Falha ao preparar diretório de backups: {error}"))?;
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|error| format!("Falha ao validar diretório de dados: {error}"))?;
+    let canonical_path = fs::canonicalize(path)
+        .map_err(|error| format!("Falha ao validar diretório de backups: {error}"))?;
+    if !canonical_path.starts_with(canonical_parent) {
+        return Err(
+            "O diretório de backups está fora dos dados gerenciados pela aplicação.".to_string(),
+        );
+    }
+    if fs::symlink_metadata(path)
+        .map_err(|error| format!("Falha ao verificar diretório de backups: {error}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("O diretório de backups não pode ser um link simbólico.".to_string());
+    }
+    Ok(())
+}
+
+fn snapshot_database(db: &AppDatabase, destination: &Path) -> Result<(), String> {
+    let connection = db
+        .connection
+        .lock()
+        .map_err(|error| format!("Falha ao bloquear o banco para backup: {error}"))?;
+    snapshot_connection(&connection, destination)
+}
+
+fn snapshot_connection(source: &Connection, destination: &Path) -> Result<(), String> {
+    let mut target = Connection::open(destination)
+        .map_err(|error| format!("Falha ao criar cópia temporária do banco: {error}"))?;
+    let backup = Backup::new(source, &mut target)
+        .map_err(|error| format!("Falha ao iniciar cópia consistente do banco: {error}"))?;
+    backup
+        .run_to_completion(64, Duration::from_millis(50), None)
+        .map_err(|error| format!("Falha ao copiar o banco SQLite: {error}"))?;
+    drop(backup);
+    target
+        .execute_batch("PRAGMA journal_mode=DELETE;")
+        .map_err(|error| format!("Falha ao finalizar a cópia do banco SQLite: {error}"))?;
+    Ok(())
+}
+
+fn replace_database(db: &AppDatabase, source_path: &Path) -> Result<(), String> {
+    let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("Falha ao abrir banco validado para restauração: {error}"))?;
+    let mut target = db
+        .connection
+        .lock()
+        .map_err(|error| format!("Falha ao bloquear banco para restauração: {error}"))?;
+    replace_database_connection(&source, &mut target)
+}
+
+fn replace_database_connection(source: &Connection, target: &mut Connection) -> Result<(), String> {
+    let backup = Backup::new(source, target)
+        .map_err(|error| format!("Falha ao iniciar restauração do banco SQLite: {error}"))?;
+    backup
+        .run_to_completion(64, Duration::from_millis(50), None)
+        .map_err(|error| format!("Falha ao restaurar banco SQLite: {error}"))
+}
+
+fn collect_attachment_files(root: &Path) -> Result<Vec<(PathBuf, String, u64)>, String> {
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!("Falha ao verificar diretório de anexos: {error}"));
+        }
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err("O diretório de anexos não pode ser um link simbólico.".to_string());
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err("O caminho de anexos não é um diretório regular.".to_string());
+        }
+        Ok(_) => {}
+    }
+    let mut attachments = Vec::new();
+    for entry in fs::read_dir(root)
+        .map_err(|error| format!("Falha ao listar anexos para o backup: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("Falha ao ler anexo para o backup: {error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Falha ao verificar anexo: {error}"))?;
+        if file_type.is_symlink() || !file_type.is_file() {
+            return Err(
+                "O diretório de anexos contém um item que não é um arquivo regular.".to_string(),
+            );
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "O diretório de anexos contém um nome de arquivo inválido.".to_string())?;
+        validate_attachment_name(&name)?;
+        let size = entry
+            .metadata()
+            .map_err(|error| format!("Falha ao consultar tamanho do anexo: {error}"))?
+            .len();
+        if size > MAX_ATTACHMENT_BYTES {
+            return Err(format!(
+                "O anexo {name} excede o limite permitido para backup."
+            ));
+        }
+        attachments.push((entry.path(), name, size));
+    }
+    if attachments.len() > MAX_ATTACHMENT_COUNT {
+        return Err("O número de anexos excede o limite permitido para backup.".to_string());
+    }
+    attachments.sort_by(|left, right| left.1.cmp(&right.1));
+    Ok(attachments)
+}
+
+fn write_archive(
+    archive_path: &Path,
+    database_path: &Path,
+    attachment_root: &Path,
+) -> Result<BackupManifest, String> {
+    let database_size = fs::metadata(database_path)
+        .map_err(|error| format!("Falha ao consultar cópia do banco: {error}"))?
+        .len();
+    if database_size > MAX_DATABASE_BYTES {
+        return Err("O banco excede o limite de tamanho permitido para backup.".to_string());
+    }
+    let attachments = collect_attachment_files(attachment_root)?;
+    let total_size = attachments
+        .iter()
+        .try_fold(database_size, |total, attachment| {
+            total.checked_add(attachment.2)
+        })
+        .ok_or_else(|| "O tamanho total dos dados excede o limite permitido.".to_string())?;
+    if total_size > MAX_TOTAL_UNCOMPRESSED_BYTES - MAX_MANIFEST_BYTES {
+        return Err("O tamanho total dos dados excede o limite permitido para backup.".to_string());
+    }
+    let schema_version = {
+        let connection =
+            Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| format!("Falha ao consultar versão do banco: {error}"))?;
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+            .map_err(|error| format!("Falha ao consultar versão do esquema: {error}"))?
+    };
+    if schema_version != CURRENT_SCHEMA_VERSION {
+        return Err(format!(
+            "A versão {schema_version} do banco não é compatível com o formato de backup atual."
+        ));
+    }
+    let attachment_names: HashSet<String> = attachments
+        .iter()
+        .map(|(_, name, _)| name.clone())
+        .collect();
+    validate_database(
+        database_path,
+        attachment_root,
+        &attachment_names,
+        schema_version,
+    )?;
+    let manifest = BackupManifest {
+        format_version: BACKUP_FORMAT_VERSION,
+        created_at: current_timestamp()?,
+        application_version: env!("CARGO_PKG_VERSION").to_string(),
+        database_schema_version: schema_version,
+        attachment_count: attachments.len(),
+    };
+
+    let archive_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(archive_path)
+        .map_err(|error| format!("Falha ao criar arquivo de backup: {error}"))?;
+    let mut archive = ZipWriter::new(archive_file);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o600);
+    archive
+        .start_file("manifest.json", options)
+        .map_err(|error| format!("Falha ao escrever manifesto do backup: {error}"))?;
+    let manifest_json = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("Falha ao serializar manifesto do backup: {error}"))?;
+    archive
+        .write_all(&manifest_json)
+        .map_err(|error| format!("Falha ao gravar manifesto do backup: {error}"))?;
+    add_file_to_archive(
+        &mut archive,
+        database_path,
+        "database.sqlite",
+        database_size,
+        options,
+    )?;
+    for (path, name, size) in &attachments {
+        add_file_to_archive(
+            &mut archive,
+            path,
+            &format!("attachments/{name}"),
+            *size,
+            options,
+        )?;
+    }
+    archive
+        .finish()
+        .map_err(|error| format!("Falha ao concluir arquivo de backup: {error}"))?;
+    let archive_size = fs::metadata(archive_path)
+        .map_err(|error| format!("Falha ao consultar arquivo de backup concluído: {error}"))?
+        .len();
+    if archive_size > MAX_ARCHIVE_BYTES {
+        return Err("O arquivo compactado excede o limite permitido para backup.".to_string());
+    }
+    Ok(manifest)
+}
+
+fn add_file_to_archive(
+    archive: &mut ZipWriter<File>,
+    source_path: &Path,
+    entry_name: &str,
+    expected_size: u64,
+    options: SimpleFileOptions,
+) -> Result<(), String> {
+    archive
+        .start_file(entry_name, options)
+        .map_err(|error| format!("Falha ao iniciar arquivo {entry_name} no backup: {error}"))?;
+    let mut source = File::open(source_path)
+        .map_err(|error| format!("Falha ao ler {entry_name} para o backup: {error}"))?;
+    let copied = std::io::copy(&mut source, archive)
+        .map_err(|error| format!("Falha ao copiar {entry_name} para o backup: {error}"))?;
+    if copied != expected_size {
+        return Err(format!(
+            "O tamanho de {entry_name} mudou durante a criação do backup."
+        ));
+    }
+    Ok(())
+}
+
+fn publish_file(temporary_path: &Path, destination: &Path) -> Result<(), String> {
+    let previous_path = destination
+        .parent()
+        .ok_or_else(|| "O destino do backup não possui uma pasta válida.".to_string())?
+        .join(format!(".opd-previous-{}.tmp", Uuid::new_v4()));
+    let had_destination = destination.exists();
+    if had_destination {
+        fs::rename(destination, &previous_path).map_err(|error| {
+            format!("Não foi possível substituir o arquivo de backup existente: {error}")
+        })?;
+    }
+    if let Err(error) = fs::rename(temporary_path, destination) {
+        if had_destination {
+            if let Err(rollback_error) = fs::rename(&previous_path, destination) {
+                return Err(format!(
+                    "Falha ao publicar o backup: {error}. Também não foi possível recuperar o arquivo anterior: {rollback_error}"
+                ));
+            }
+        }
+        return Err(format!("Falha ao publicar o arquivo de backup: {error}"));
+    }
+    if had_destination {
+        fs::remove_file(&previous_path).map_err(|error| {
+            format!("O backup foi criado, mas não foi possível remover a cópia anterior: {error}")
+        })?;
+    }
+    Ok(())
+}
+
+struct TemporaryFile {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TemporaryFile {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn extract_and_validate(archive_path: &Path, destination: &Path) -> Result<BackupInfo, String> {
+    let archive_size = fs::metadata(archive_path)
+        .map_err(|error| format!("Falha ao consultar arquivo de backup: {error}"))?
+        .len();
+    if archive_size > MAX_ARCHIVE_BYTES {
+        return Err("O arquivo de backup excede o limite permitido.".to_string());
+    }
+    let file = File::open(archive_path)
+        .map_err(|error| format!("Falha ao abrir arquivo de backup: {error}"))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|error| format!("O arquivo selecionado não é um ZIP válido: {error}"))?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("O backup contém arquivos demais.".to_string());
+    }
+    fs::create_dir_all(destination.join("attachments"))
+        .map_err(|error| format!("Falha ao preparar extração temporária: {error}"))?;
+
+    let mut seen_entries = HashSet::new();
+    let mut attachment_names = HashSet::new();
+    let mut total_uncompressed = 0_u64;
+    let mut manifest_seen = false;
+    let mut database_seen = false;
+
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| format!("Falha ao ler entrada do backup: {error}"))?;
+        let name = entry.name().to_string();
+        if !seen_entries.insert(name.clone()) {
+            return Err(format!("O backup contém uma entrada duplicada: {name}"));
+        }
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err("O backup contém links simbólicos, que não são permitidos.".to_string());
+        }
+        if entry.is_dir() {
+            if name != "attachments/" || entry.size() != 0 {
+                return Err(format!(
+                    "O backup contém um diretório não permitido: {name}"
+                ));
+            }
+            continue;
+        }
+
+        let (target, max_size) = if name == "manifest.json" {
+            manifest_seen = true;
+            (destination.join("manifest.json"), MAX_MANIFEST_BYTES)
+        } else if name == "database.sqlite" {
+            database_seen = true;
+            (destination.join("database.sqlite"), MAX_DATABASE_BYTES)
+        } else if let Some(filename) = name.strip_prefix("attachments/") {
+            validate_attachment_name(filename)?;
+            attachment_names.insert(filename.to_string());
+            if attachment_names.len() > MAX_ATTACHMENT_COUNT {
+                return Err("O backup contém anexos demais.".to_string());
+            }
+            (
+                destination.join("attachments").join(filename),
+                MAX_ATTACHMENT_BYTES,
+            )
+        } else {
+            return Err(format!("O backup contém um caminho não permitido: {name}"));
+        };
+
+        let declared_size = entry.size();
+        if declared_size > max_size {
+            return Err(format!(
+                "A entrada {name} excede o limite de tamanho permitido."
+            ));
+        }
+        total_uncompressed = total_uncompressed
+            .checked_add(declared_size)
+            .ok_or_else(|| "O tamanho descompactado do backup excede o limite.".to_string())?;
+        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
+            return Err("O tamanho descompactado do backup excede o limite permitido.".to_string());
+        }
+
+        if name == "manifest.json" {
+            let mut manifest_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map_err(|error| format!("Falha ao preparar manifesto: {error}"))?;
+            let mut contents = Vec::with_capacity(declared_size as usize);
+            entry
+                .by_ref()
+                .take(declared_size.saturating_add(1))
+                .read_to_end(&mut contents)
+                .map_err(|error| format!("Falha ao descompactar manifesto: {error}"))?;
+            if contents.len() as u64 != declared_size {
+                return Err("O manifesto tem tamanho inconsistente.".to_string());
+            }
+            manifest_file
+                .write_all(&contents)
+                .map_err(|error| format!("Falha ao gravar manifesto temporário: {error}"))?;
+        } else {
+            let mut target_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map_err(|error| format!("Falha ao preparar extração de {name}: {error}"))?;
+            let copied = std::io::copy(
+                &mut entry.by_ref().take(declared_size.saturating_add(1)),
+                &mut target_file,
+            )
+            .map_err(|error| format!("Falha ao descompactar {name}: {error}"))?;
+            if copied != declared_size {
+                return Err(format!("A entrada {name} tem tamanho inconsistente."));
+            }
+        }
+    }
+
+    if !manifest_seen || !database_seen {
+        return Err("O backup deve conter manifest.json e database.sqlite.".to_string());
+    }
+    let manifest_bytes = fs::read(destination.join("manifest.json"))
+        .map_err(|error| format!("Falha ao carregar manifesto do backup: {error}"))?;
+    let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|error| format!("O manifesto do backup é inválido: {error}"))?;
+    if manifest.format_version != BACKUP_FORMAT_VERSION {
+        return Err(format!(
+            "A versão {} do formato de backup não é compatível; esta versão aceita {}.",
+            manifest.format_version, BACKUP_FORMAT_VERSION
+        ));
+    }
+    OffsetDateTime::parse(&manifest.created_at, &Rfc3339)
+        .map_err(|error| format!("A data de criação no manifesto é inválida: {error}"))?;
+    if manifest.application_version.trim().is_empty() || manifest.application_version.len() > 128 {
+        return Err("A versão do aplicativo no manifesto é inválida.".to_string());
+    }
+    if manifest.attachment_count != attachment_names.len() {
+        return Err("A quantidade de anexos não corresponde ao manifesto.".to_string());
+    }
+    if manifest.database_schema_version != CURRENT_SCHEMA_VERSION {
+        return Err(format!(
+            "A versão {} do banco não é compatível com o esquema atual ({}).",
+            manifest.database_schema_version, CURRENT_SCHEMA_VERSION
+        ));
+    }
+    validate_database(
+        &destination.join("database.sqlite"),
+        destination.join("attachments").as_path(),
+        &attachment_names,
+        manifest.database_schema_version,
+    )?;
+
+    Ok(BackupInfo {
+        format_version: manifest.format_version,
+        created_at: manifest.created_at,
+        application_version: manifest.application_version,
+        database_schema_version: manifest.database_schema_version,
+        attachment_count: manifest.attachment_count,
+        archive_size_bytes: archive_size,
+    })
+}
+
+fn validate_database(
+    database_path: &Path,
+    attachment_root: &Path,
+    archive_attachments: &HashSet<String>,
+    manifest_schema_version: i32,
+) -> Result<(), String> {
+    let connection =
+        Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| format!("O banco dentro do backup não pode ser aberto: {error}"))?;
+    let integrity: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|error| format!("Falha ao verificar integridade do banco: {error}"))?;
+    if integrity != "ok" {
+        return Err(format!(
+            "O banco do backup falhou na verificação de integridade: {integrity}"
+        ));
+    }
+    let schema_version: i32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|error| format!("Falha ao verificar versão do banco: {error}"))?;
+    if schema_version != manifest_schema_version || schema_version != CURRENT_SCHEMA_VERSION {
+        return Err("A versão real do esquema do banco não corresponde ao manifesto.".to_string());
+    }
+    validate_schema_objects(&connection)?;
+
+    let mut foreign_keys = connection
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(|error| format!("Falha ao verificar referências do banco: {error}"))?;
+    if foreign_keys
+        .query([])
+        .map_err(|error| format!("Falha ao verificar referências do banco: {error}"))?
+        .next()
+        .map_err(|error| format!("Falha ao ler referências do banco: {error}"))?
+        .is_some()
+    {
+        return Err("O banco do backup contém referências inconsistentes.".to_string());
+    }
+
+    let mut statement = connection
+        .prepare("SELECT file_path, size_bytes FROM attachments")
+        .map_err(|error| {
+            format!("O banco do backup não contém a tabela de anexos esperada: {error}")
+        })?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
+        .map_err(|error| format!("Falha ao consultar anexos do banco: {error}"))?;
+    for row in rows {
+        let (stored_path, recorded_size) =
+            row.map_err(|error| format!("Falha ao ler registro de anexo: {error}"))?;
+        let filename = stored_path.strip_prefix("attachments/").ok_or_else(|| {
+            "O banco contém um caminho de anexo fora do diretório gerenciado.".to_string()
+        })?;
+        validate_attachment_name(filename)?;
+        if !archive_attachments.contains(filename) {
+            return Err(format!(
+                "O arquivo anexado {filename} está ausente no backup."
+            ));
+        }
+        let metadata = fs::metadata(attachment_root.join(filename))
+            .map_err(|error| format!("Falha ao validar arquivo anexado {filename}: {error}"))?;
+        if let Some(recorded_size) = recorded_size {
+            if recorded_size < 0 || metadata.len() != recorded_size as u64 {
+                return Err(format!(
+                    "O tamanho do anexo {filename} não corresponde ao banco."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
+    let expected_tables: HashSet<&str> = [
+        "folders",
+        "notes",
+        "projects",
+        "project_notes",
+        "tags",
+        "note_tags",
+        "attachments",
+    ]
+    .into_iter()
+    .collect();
+    let expected_indexes: HashSet<&str> = [
+        "idx_notes_folder",
+        "idx_notes_updated",
+        "idx_attachments_note",
+        "idx_folders_parent",
+        "idx_project_notes_note",
+        "idx_note_tags_tag",
+        "idx_attachments_note_created",
+    ]
+    .into_iter()
+    .collect();
+    let mut tables = HashSet::new();
+    let mut indexes = HashSet::new();
+    let mut statement = connection
+        .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+        .map_err(|error| format!("Falha ao verificar estrutura do banco: {error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| format!("Falha ao listar estrutura do banco: {error}"))?;
+    for row in rows {
+        let (kind, name) =
+            row.map_err(|error| format!("Falha ao ler estrutura do banco: {error}"))?;
+        match kind.as_str() {
+            "table" if expected_tables.contains(name.as_str()) => {
+                tables.insert(name);
+            }
+            "index" if expected_indexes.contains(name.as_str()) => {
+                indexes.insert(name);
+            }
+            _ => {
+                return Err(format!(
+                    "O banco contém estrutura não permitida: {kind} {name}"
+                ));
+            }
+        }
+    }
+    if tables.len() != expected_tables.len() || indexes.len() != expected_indexes.len() {
+        return Err("O banco não possui todas as tabelas e índices esperados.".to_string());
+    }
+    Ok(())
+}
+
+fn validate_attachment_name(name: &str) -> Result<(), String> {
+    let device_name = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved_windows_name = matches!(device_name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (["COM", "LPT"].iter().any(|prefix| {
+            device_name.strip_prefix(prefix).is_some_and(|number| {
+                matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+            })
+        }));
+    if name.is_empty()
+        || name.len() > 255
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(char::is_control)
+        || name.trim_matches([' ', '.']) != name
+        || reserved_windows_name
+    {
+        return Err(format!("O nome de anexo {name:?} não é permitido."));
+    }
+    Ok(())
+}
+
+fn restore_previous_attachments(
+    live_attachments: &Path,
+    previous_attachments: &Path,
+    failed_attachments: &Path,
+    had_previous_attachments: bool,
+) -> Result<(), String> {
+    if live_attachments.exists() {
+        fs::rename(live_attachments, failed_attachments)
+            .map_err(|error| format!("Falha ao mover anexos recém-instalados: {error}"))?;
+    }
+    if had_previous_attachments {
+        fs::rename(previous_attachments, live_attachments)
+            .map_err(|error| format!("Falha ao recuperar anexos anteriores: {error}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::{self, File},
+        io::Write,
+        path::{Path, PathBuf},
+        sync::Mutex,
+    };
+
+    use rusqlite::Connection;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    use super::{export, inspect, restore, validate_attachment_name};
+    use crate::database::AppDatabase;
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn create() -> Self {
+            let path = std::env::temp_dir().join(format!("opd-backup-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).expect("temporary test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    use uuid::Uuid;
+
+    fn test_database(directory: &PathBuf) -> AppDatabase {
+        let database_path = directory.join("opd.sqlite3");
+        let connection = Connection::open(&database_path).expect("test database");
+        connection
+            .execute_batch(include_str!("../../migrations/001_initial.sql"))
+            .expect("initial migration");
+        connection
+            .execute_batch(include_str!("../../migrations/002_query_indexes.sql"))
+            .expect("index migration");
+        connection
+            .pragma_update(None, "user_version", 2)
+            .expect("schema version");
+        AppDatabase {
+            connection: Mutex::new(connection),
+            path: database_path,
+        }
+    }
+
+    #[test]
+    fn attachment_names_cannot_escape_the_archive_folder() {
+        assert!(validate_attachment_name("safe-image.png").is_ok());
+        assert!(validate_attachment_name("../outside.txt").is_err());
+        assert!(validate_attachment_name(r"..\outside.txt").is_err());
+        assert!(validate_attachment_name("C:outside.txt").is_err());
+        assert!(validate_attachment_name("CON.txt").is_err());
+        assert!(validate_attachment_name("LPT1").is_err());
+    }
+
+    #[test]
+    fn backup_inspection_and_restore_round_trip_database_and_attachments() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("attachments")).expect("attachment directory");
+        let database = test_database(&data_dir);
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute(
+                    "INSERT INTO notes (id, title, content) VALUES ('note-1', 'Original', 'Body')",
+                    [],
+                )
+                .expect("insert note");
+            connection
+                .execute(
+                    "INSERT INTO attachments (id, note_id, filename, file_path, size_bytes)
+                     VALUES ('attachment-1', 'note-1', 'file.txt', 'attachments/file-1.txt', 8)",
+                    [],
+                )
+                .expect("insert attachment");
+        }
+        fs::write(data_dir.join("attachments/file-1.txt"), b"original").expect("attachment file");
+        let backup_path = directory.0.join("export.opd");
+
+        let result =
+            export(&database, backup_path.to_str().expect("backup path")).expect("export backup");
+        assert_eq!(result.attachment_count, 1);
+        let preview =
+            inspect(&database, backup_path.to_str().expect("backup path")).expect("inspect backup");
+        assert_eq!(preview.attachment_count, 1);
+        assert_eq!(preview.database_schema_version, 2);
+
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute("UPDATE notes SET title = 'Changed' WHERE id = 'note-1'", [])
+                .expect("change note");
+        }
+        fs::write(data_dir.join("attachments/file-1.txt"), b"changed").expect("change attachment");
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute(
+                    "UPDATE attachments SET size_bytes = 7 WHERE id = 'attachment-1'",
+                    [],
+                )
+                .expect("update attachment size");
+        }
+        let restored =
+            restore(&database, backup_path.to_str().expect("backup path")).expect("restore backup");
+        let safety_path = restored.safety_backup_path.expect("safety backup path");
+        assert!(Path::new(&safety_path).is_file());
+        let safety_preview = inspect(&database, &safety_path).expect("inspect safety backup");
+        assert_eq!(safety_preview.attachment_count, 1);
+        let connection = database.connection.lock().expect("database lock");
+        let title: String = connection
+            .query_row("SELECT title FROM notes WHERE id = 'note-1'", [], |row| {
+                row.get(0)
+            })
+            .expect("restored note");
+        assert_eq!(title, "Original");
+        assert_eq!(
+            fs::read(data_dir.join("attachments/file-1.txt")).expect("restored attachment"),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn archive_paths_cannot_write_outside_the_extraction_directory() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(&data_dir).expect("data directory");
+        let database = test_database(&data_dir);
+        let archive_path = directory.0.join("unsafe.opd");
+        let mut archive = ZipWriter::new(File::create(&archive_path).expect("archive"));
+        archive
+            .start_file("attachments/../outside.txt", SimpleFileOptions::default())
+            .expect("archive entry");
+        archive.write_all(b"unsafe").expect("archive data");
+        archive.finish().expect("finish archive");
+
+        assert!(inspect(&database, archive_path.to_str().expect("archive path")).is_err());
+        assert!(!directory.0.join("outside.txt").exists());
+    }
+}

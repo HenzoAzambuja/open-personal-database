@@ -1,0 +1,400 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Download, Eye, FilePlus2, FileText, Heart, ImagePlus, Paperclip, PencilLine,
+  Save, Trash2, Upload, X,
+} from "lucide-react";
+import { attachmentService } from "../../services/attachmentService";
+import { noteService } from "../../services/noteService";
+import { insertNoteLinkAtRange } from "../../lib/noteLinks";
+import type { Attachment, Folder, Note, NoteLinkTarget, Project, Tag } from "../../types/models";
+import { EditorStats } from "./EditorStats";
+import { EditorToolbar } from "./EditorToolbar";
+import { MarkdownPreview } from "./MarkdownPreview";
+import { TableOfContents } from "./TableOfContents";
+
+interface EditorProps {
+  note: Note | null;
+  notes: Note[];
+  folders: Folder[];
+  projects: Project[];
+  tags: Tag[];
+  isDirty: boolean;
+  isSaving: boolean;
+  onChange: (patch: Partial<Pick<Note, "title" | "content" | "folder_id">>) => void;
+  onSave: () => void;
+  onToggleFavorite: () => void;
+  onDeleteNote: () => void;
+  onNavigateNote: (target: NoteLinkTarget) => void;
+  onAddProject: (projectId: string, noteId: string) => Promise<void>;
+  onRemoveProject: (projectId: string, noteId: string) => Promise<void>;
+  onAddTag: (noteId: string, tagId: string) => Promise<void>;
+  onRemoveTag: (noteId: string, tagId: string) => Promise<void>;
+}
+
+type ViewMode = "edit" | "preview" | "split";
+
+export function Editor(props: EditorProps) {
+  const { note } = props;
+  const [mode, setMode] = useState<ViewMode>("edit");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [projectIds, setProjectIds] = useState<string[]>([]);
+  const [tagIds, setTagIds] = useState<string[]>([]);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
+  const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
+  const [notePickerQuery, setNotePickerQuery] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const notePickerInputRef = useRef<HTMLInputElement>(null);
+  const availableNotes = props.notes.filter((item) => item.id !== note?.id);
+  const notePickerResults = availableNotes.filter((item) =>
+    item.title.toLocaleLowerCase().includes(notePickerQuery.trim().toLocaleLowerCase()),
+  );
+  const headings = useMemo(
+    () => (note?.content.match(/^#{1,6}\s+.+$/gm) ?? []).map((heading) => heading.replace(/^#{1,6}\s+/, "").trim()),
+    [note?.content],
+  );
+
+  useEffect(() => {
+    setMode("edit");
+    setEditorError(null);
+  }, [note?.id]);
+
+  useEffect(() => {
+    if (!note) {
+      setAttachments([]);
+      setProjectIds([]);
+      setTagIds([]);
+      return;
+    }
+    let active = true;
+    setIsLoadingAttachments(true);
+    void Promise.all([
+      attachmentService.list(note.id),
+      noteService.projectIds(note.id),
+      noteService.tagIds(note.id),
+    ]).then(([nextAttachments, nextProjects, nextTags]) => {
+      if (!active) return;
+      setAttachments(nextAttachments);
+      setProjectIds(nextProjects);
+      setTagIds(nextTags);
+      setEditorError(null);
+    }).catch((reason: unknown) => {
+      if (active) setEditorError(`Não foi possível carregar anexos ou relações: ${String(reason)}`);
+    }).finally(() => {
+      if (active) setIsLoadingAttachments(false);
+    });
+    return () => { active = false; };
+  }, [note?.id]);
+
+  const insertAtCursor = (prefix: string, suffix: string, placeholder: string) => {
+    const textarea = textareaRef.current;
+    if (!note) return;
+    if (!textarea) {
+      props.onChange({ content: `${note.content}${note.content ? "\n\n" : ""}${prefix}${placeholder}${suffix}` });
+      setMode("edit");
+      return;
+    }
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const selected = note.content.slice(start, end) || placeholder;
+    const content = note.content.slice(0, start) + prefix + selected + suffix + note.content.slice(end);
+    props.onChange({ content });
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const cursor = start + prefix.length + selected.length + suffix.length;
+      textarea.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const insertAttachmentImage = (attachment: Attachment) => {
+    const markdown = `![${attachment.filename}](attachment:${attachment.id})`;
+    if (textareaRef.current) {
+      insertAtCursor("", "", markdown);
+    } else if (note) {
+      props.onChange({ content: `${note.content}${note.content ? "\n\n" : ""}${markdown}` });
+      setMode("edit");
+    }
+  };
+
+  const openNotePicker = () => {
+    const textarea = textareaRef.current;
+    noteLinkSelectionRef.current = textarea
+      ? { start: textarea.selectionStart, end: textarea.selectionEnd }
+      : { start: note?.content.length ?? 0, end: note?.content.length ?? 0 };
+    setNotePickerQuery("");
+    setIsNotePickerOpen(true);
+    requestAnimationFrame(() => notePickerInputRef.current?.focus());
+  };
+
+  const insertNoteLink = (target: Note) => {
+    if (!note) return;
+    const selection = noteLinkSelectionRef.current ?? {
+      start: note.content.length,
+      end: note.content.length,
+    };
+    const start = Math.min(selection.start, note.content.length);
+    const end = Math.min(Math.max(selection.end, start), note.content.length);
+    const insertion = insertNoteLinkAtRange(note.content, target.id, start, end);
+    props.onChange({ content: insertion.content });
+    setIsNotePickerOpen(false);
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(insertion.cursor, insertion.cursor);
+    });
+  };
+
+  const navigateToHeading = (index: number) => {
+    const headingsInPreview = previewRef.current?.querySelectorAll("h1,h2,h3,h4,h5,h6");
+    headingsInPreview?.[index]?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const refreshAttachments = async () => {
+    if (!note) return;
+    setAttachments(await attachmentService.list(note.id));
+  };
+
+  const uploadFiles = async (files: FileList | null) => {
+    if (!note || !files?.length) return;
+    setIsUploading(true);
+    setEditorError(null);
+    try {
+      for (const file of Array.from(files)) await attachmentService.add(note.id, file);
+      await refreshAttachments();
+    } catch (reason) {
+      setEditorError(`Falha ao adicionar anexo: ${String(reason)}`);
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const downloadAttachment = async (id: string) => {
+    try {
+      const result = await attachmentService.get(id);
+      const blob = new Blob([new Uint8Array(result.bytes).buffer], {
+        type: result.attachment.mime_type || "application/octet-stream",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = result.attachment.filename;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (reason) {
+      setEditorError(`Falha ao abrir anexo: ${String(reason)}`);
+    }
+  };
+
+  const removeAttachment = async (attachment: Attachment) => {
+    if (!window.confirm(`Remover o anexo "${attachment.filename}"?`)) return;
+    try {
+      await attachmentService.delete(attachment.id);
+      await refreshAttachments();
+    } catch (reason) {
+      setEditorError(`Falha ao remover anexo: ${String(reason)}`);
+    }
+  };
+
+  const addProject = async (projectId: string) => {
+    if (!note || !projectId) return;
+    try {
+      await props.onAddProject(projectId, note.id);
+      setProjectIds((current) => current.includes(projectId) ? current : [...current, projectId]);
+    } catch (reason) {
+      setEditorError(`Falha ao associar projeto: ${String(reason)}`);
+    }
+  };
+
+  const addTag = async (tagId: string) => {
+    if (!note || !tagId) return;
+    try {
+      await props.onAddTag(note.id, tagId);
+      setTagIds((current) => current.includes(tagId) ? current : [...current, tagId]);
+    } catch (reason) {
+      setEditorError(`Falha ao associar tag: ${String(reason)}`);
+    }
+  };
+
+  if (!note) {
+    return (
+      <div className="empty-editor">
+        <div className="empty-icon"><FileText size={28} /></div>
+        <h1>Seu espaço de ideias</h1>
+        <p>Crie uma nota ou selecione uma existente para começar.</p>
+        <span>As notas são salvas localmente no banco SQLite.</span>
+      </div>
+    );
+  }
+
+  return (
+    <section className="editor">
+      {editorError && <p className="editor-error" role="alert">{editorError}</p>}
+      <div className="editor-header">
+        <div className="editor-title-area">
+          <input
+            className="note-title-input"
+            value={note.title}
+            onChange={(event) => props.onChange({ title: event.target.value })}
+            aria-label="Título da nota"
+            placeholder="Sem título"
+          />
+          <div className="note-meta">
+            <select
+              aria-label="Pasta da nota"
+              value={note.folder_id ?? ""}
+              onChange={(event) => props.onChange({ folder_id: event.target.value || null })}
+            >
+              <option value="">Sem pasta</option>
+              {props.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+            </select>
+            <span>•</span><span>Markdown</span>
+          </div>
+        </div>
+        <div className="editor-actions">
+          <button className={`icon-button ${note.is_favorite ? "is-favorite" : ""}`} onClick={props.onToggleFavorite} title={note.is_favorite ? "Remover das favoritas" : "Marcar como favorita"}>
+            <Heart size={17} fill={note.is_favorite ? "currentColor" : "none"} />
+          </button>
+          <button className="icon-button" onClick={props.onSave} disabled={!props.isDirty || props.isSaving} title="Salvar nota (Ctrl+S)"><Save size={16} /></button>
+          <button className="icon-button danger-icon" onClick={props.onDeleteNote} title="Excluir nota"><Trash2 size={16} /></button>
+          <div className="view-switch">
+            <button className={mode === "edit" ? "view-active" : ""} onClick={() => setMode("edit")} title="Editar"><PencilLine size={15} /></button>
+            <button className={mode === "split" ? "view-active" : ""} onClick={() => setMode("split")} title="Edição e visualização"><FilePlus2 size={15} /></button>
+            <button className={mode === "preview" ? "view-active" : ""} onClick={() => setMode("preview")} title="Visualizar"><Eye size={15} /></button>
+          </div>
+        </div>
+      </div>
+
+      <div className="note-relations">
+        <div className="relation-group">
+          {projectIds.map((id) => {
+            const project = props.projects.find((item) => item.id === id);
+            return project ? <span className="relation-chip project-chip" key={id}>{project.name}<button aria-label={`Remover projeto ${project.name}`} onClick={() => {
+              void props.onRemoveProject(id, note.id).then(() => setProjectIds((ids) => ids.filter((item) => item !== id))).catch((reason: unknown) => setEditorError(String(reason)));
+            }}><X size={12} /></button></span> : null;
+          })}
+          <select aria-label="Associar projeto" value="" onChange={(event) => void addProject(event.target.value)}>
+            <option value="">+ Projeto</option>
+            {props.projects.filter((project) => !projectIds.includes(project.id)).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+        </div>
+        <div className="relation-group">
+          {tagIds.map((id) => {
+            const tag = props.tags.find((item) => item.id === id);
+            return tag ? <span className="relation-chip tag-chip" key={id} style={{ borderColor: tag.color || undefined }}>{tag.name}<button aria-label={`Remover tag ${tag.name}`} onClick={() => {
+              void props.onRemoveTag(note.id, id).then(() => setTagIds((ids) => ids.filter((item) => item !== id))).catch((reason: unknown) => setEditorError(String(reason)));
+            }}><X size={12} /></button></span> : null;
+          })}
+          <select aria-label="Associar tag" value="" onChange={(event) => void addTag(event.target.value)}>
+            <option value="">+ Tag</option>
+            {props.tags.filter((tag) => !tagIds.includes(tag.id)).map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
+          </select>
+        </div>
+      </div>
+
+      {mode !== "preview" && (
+        <EditorToolbar onInsert={insertAtCursor} onCreateNoteLink={openNotePicker} />
+      )}
+      <div className={`editor-body mode-${mode}`}>
+        {(mode === "edit" || mode === "split") && (
+          <textarea
+            ref={textareaRef}
+            className="markdown-input"
+            value={note.content}
+            onChange={(event) => props.onChange({ content: event.target.value })}
+            placeholder={"# Comece a escrever\n\nUse Markdown para organizar suas ideias..."}
+            spellCheck
+            aria-label="Conteúdo Markdown"
+          />
+        )}
+        {(mode === "preview" || mode === "split") && (
+          <div className="preview-pane" ref={previewRef}>
+            <MarkdownPreview
+              content={note.content}
+              notes={props.notes}
+              onNavigateNote={props.onNavigateNote}
+              onError={setEditorError}
+            />
+          </div>
+        )}
+      </div>
+      {mode !== "edit" && <TableOfContents headings={headings} onNavigate={navigateToHeading} />}
+      <section className="attachments-panel">
+        <div className="attachments-heading">
+          <div><Paperclip size={15} /><strong>Anexos</strong><span>{attachments.length}</span></div>
+          <button className="subtle-button" onClick={() => fileInputRef.current?.click()} disabled={isUploading}>
+            <Upload size={14} />{isUploading ? "Enviando..." : "Adicionar"}
+          </button>
+          <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => void uploadFiles(event.currentTarget.files)} />
+        </div>
+        {isLoadingAttachments ? <p className="attachment-empty">Carregando...</p> : attachments.length === 0 ? (
+          <p className="attachment-empty">Nenhum arquivo anexado.</p>
+        ) : (
+          <div className="attachment-list">{attachments.map((attachment) => (
+            <div className="attachment-row" key={attachment.id}>
+              <FileText size={15} /><span>{attachment.filename}</span>
+              <small>{attachment.size_bytes ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB` : ""}</small>
+              {attachment.mime_type?.startsWith("image/") && (
+                <button title="Inserir imagem no texto" onClick={() => insertAttachmentImage(attachment)}><ImagePlus size={14} /></button>
+              )}
+              <button title="Baixar arquivo" onClick={() => void downloadAttachment(attachment.id)}><Download size={14} /></button>
+              <button title="Remover anexo" onClick={() => void removeAttachment(attachment)}><Trash2 size={14} /></button>
+            </div>
+          ))}</div>
+        )}
+      </section>
+      <footer className="editor-footer">
+        <EditorStats content={note.content} />
+        <span>{props.isSaving ? "Salvando..." : props.isDirty ? "Salvamento automático pendente" : "Atualizado"}</span>
+      </footer>
+      {isNotePickerOpen && (
+        <div className="note-link-backdrop" onClick={() => setIsNotePickerOpen(false)}>
+          <section
+            className="note-link-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="note-link-dialog-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="note-link-dialog-heading">
+              <div>
+                <h3 id="note-link-dialog-title">Ligar a outra nota</h3>
+                <p>Escolha uma nota; a ligação usa o ID e sobrevive a renomeações.</p>
+              </div>
+              <button className="icon-button" aria-label="Fechar" onClick={() => setIsNotePickerOpen(false)}><X size={16} /></button>
+            </div>
+            <input
+              ref={notePickerInputRef}
+              className="note-link-search"
+              type="search"
+              placeholder="Pesquisar notas..."
+              value={notePickerQuery}
+              onChange={(event) => setNotePickerQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setIsNotePickerOpen(false);
+              }}
+              aria-label="Pesquisar notas para ligar"
+            />
+            <div className="note-link-results">
+              {!availableNotes.length ? (
+                <p className="note-link-empty">Não há outras notas disponíveis. Crie outra nota primeiro.</p>
+              ) : !notePickerResults.length ? (
+                <p className="note-link-empty">Nenhuma nota corresponde à pesquisa.</p>
+              ) : notePickerResults.map((item) => (
+                <button key={item.id} onClick={() => insertNoteLink(item)}>
+                  <FileText size={15} />
+                  <span>{item.title || "Sem título"}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+    </section>
+  );
+}
