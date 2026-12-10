@@ -7,6 +7,7 @@ import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
 import { insertNoteLinkAtRange } from "../../lib/noteLinks";
 import type { Attachment, Folder, Note, NoteLinkTarget, Project, Tag } from "../../types/models";
+import { BacklinksPanel } from "../layout/BacklinksPanel";
 import { EditorStats } from "./EditorStats";
 import { EditorToolbar } from "./EditorToolbar";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -20,10 +21,14 @@ interface EditorProps {
   tags: Tag[];
   isDirty: boolean;
   isSaving: boolean;
+  backlinks: Note[];
+  backlinksLoading: boolean;
+  backlinksError: string | null;
   onChange: (patch: Partial<Pick<Note, "title" | "content" | "folder_id">>) => void;
   onSave: () => void;
   onToggleFavorite: () => void;
   onDeleteNote: () => void;
+  onSelectBacklink: (id: string) => void;
   onNavigateNote: (target: NoteLinkTarget) => void;
   onAddProject: (projectId: string, noteId: string) => Promise<void>;
   onRemoveProject: (projectId: string, noteId: string) => Promise<void>;
@@ -348,6 +353,12 @@ export function Editor(props: EditorProps) {
           ))}</div>
         )}
       </section>
+      <BacklinksPanel
+        notes={props.backlinks}
+        isLoading={props.backlinksLoading}
+        error={props.backlinksError}
+        onSelectNote={props.onSelectBacklink}
+      />
       <footer className="editor-footer">
         <EditorStats content={note.content} />
         <span>{props.isSaving ? "Salvando..." : props.isDirty ? "Salvamento automático pendente" : "Atualizado"}</span>

@@ -13,6 +13,16 @@ pub fn get_note(db: State<'_, AppDatabase>, id: String) -> Result<Note, String> 
 }
 
 #[tauri::command]
+pub fn list_note_backlinks(db: State<'_, AppDatabase>, id: String) -> Result<Vec<Note>, String> {
+    note_service::backlinks(&db, &id)
+}
+
+#[tauri::command]
+pub fn list_recent_notes(db: State<'_, AppDatabase>) -> Result<Vec<Note>, String> {
+    note_service::recent(&db)
+}
+
+#[tauri::command]
 pub fn create_note(
     db: State<'_, AppDatabase>,
     title: String,

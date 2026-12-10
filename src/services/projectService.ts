@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Project, ProjectStatus } from "../types/models";
+import type { Project, ProjectStatus, ProjectSummary } from "../types/models";
 
 export const projectService = {
   list: () => invoke<Project[]>("list_projects"),
+  listSummaries: () => invoke<ProjectSummary[]>("list_project_summaries"),
+  getSummary: (id: string) => invoke<ProjectSummary>("get_project_summary", { id }),
   create: (name: string, description: string | null, status: ProjectStatus) =>
     invoke<Project>("create_project", { name, description, status }),
   update: (project: Project) =>

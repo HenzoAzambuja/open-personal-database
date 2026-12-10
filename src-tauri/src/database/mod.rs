@@ -36,7 +36,7 @@ impl AppDatabase {
         })
     }
 
-    fn run_migrations(connection: &mut Connection) -> rusqlite::Result<()> {
+    pub(crate) fn run_migrations(connection: &mut Connection) -> rusqlite::Result<()> {
         // Descobre a versão atual do banco
         let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
@@ -57,6 +57,22 @@ impl AppDatabase {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("../../migrations/002_query_indexes.sql"))?;
             transaction.pragma_update(None, "user_version", 2)?;
+            transaction.commit()?;
+        }
+
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 3 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../../migrations/003_recent_notes.sql"))?;
+            transaction.pragma_update(None, "user_version", 3)?;
+            transaction.commit()?;
+        }
+
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 4 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../../migrations/004_tasks.sql"))?;
+            transaction.pragma_update(None, "user_version", 4)?;
             transaction.commit()?;
         }
 

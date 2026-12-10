@@ -28,6 +28,68 @@ export interface Project {
   updated_at: string;
 }
 
+export interface ProjectSummary extends Project {
+  total_tasks: number;
+  completed_tasks: number;
+  overdue_tasks: number;
+  progress_percent: number;
+}
+
+export type TaskStatus = "todo" | "in_progress" | "done";
+export type TaskPriority = "low" | "medium" | "high";
+
+export interface Task {
+  id: string;
+  project_id: string;
+  project_name: string;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  priority: TaskPriority;
+  due_date: string | null;
+  is_overdue: boolean;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface TaskInput {
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  priority: TaskPriority;
+  due_date: string | null;
+}
+
+export interface DashboardStats {
+  total_projects: number;
+  active_projects: number;
+  completed_projects: number;
+  todo_tasks: number;
+  in_progress_tasks: number;
+  done_tasks: number;
+  overdue_tasks: number;
+}
+
+export interface RecentActivity {
+  kind: "project_updated" | "task_created" | "task_completed";
+  entity_id: string;
+  title: string;
+  project_id: string;
+  project_name: string;
+  timestamp: string;
+}
+
+export interface DashboardData {
+  stats: DashboardStats;
+  active_projects: ProjectSummary[];
+  todo_tasks: Task[];
+  in_progress_tasks: Task[];
+  overdue_tasks: Task[];
+  recent_done_tasks: Task[];
+  recent_activities: RecentActivity[];
+}
+
 export interface Tag {
   id: string;
   name: string;

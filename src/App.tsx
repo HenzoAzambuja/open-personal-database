@@ -2,39 +2,49 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Editor } from "./components/editor/Editor";
 import { MainLayout } from "./components/layout/MainLayout";
+import { Dashboard } from "./components/projects/Dashboard";
+import { ProjectDetails } from "./components/projects/ProjectDetails";
 import { BackupSettings } from "./components/settings/BackupSettings";
 import type { Collection } from "./components/layout/Sidebar";
+import { useDashboard } from "./hooks/useDashboard";
 import { useFolders } from "./hooks/useFolders";
+import { useBacklinks } from "./hooks/useBacklinks";
 import { useNotes } from "./hooks/useNotes";
 import { useProjects } from "./hooks/useProjects";
+import { useRecentNotes } from "./hooks/useRecentNotes";
 import { useSearch } from "./hooks/useSearch";
 import { useTags } from "./hooks/useTags";
 import { resolveNoteLinkTarget } from "./lib/noteLinks";
+import {
+  appendNoteNavigation,
+  emptyNoteHistory,
+  moveNoteHistory,
+  removeNoteFromHistory,
+  type NoteHistory,
+} from "./lib/noteHistory";
 import { noteService } from "./services/noteService";
 import type { Note, NoteLinkTarget, ProjectStatus } from "./types/models";
 import "./App.css";
 
 const projectStatuses: ProjectStatus[] = ["active", "paused", "completed", "archived"];
 
-interface NoteHistory {
-  ids: string[];
-  index: number;
-}
-
 function App() {
   const notes = useNotes();
+  const recent = useRecentNotes();
   const folders = useFolders();
   const projects = useProjects();
+  const dashboard = useDashboard();
   const tags = useTags();
   const [query, setQuery] = useState("");
   const search = useSearch(query);
-  const [collection, setCollection] = useState<Collection>({ type: "all" });
+  const [collection, setCollection] = useState<Collection>({ type: "dashboard" });
   const [collectionNotes, setCollectionNotes] = useState<Note[]>([]);
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [noteHistory, setNoteHistory] = useState<NoteHistory>({ ids: [], index: -1 });
+  const [noteHistory, setNoteHistory] = useState<NoteHistory>(emptyNoteHistory);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const noteHistoryRef = useRef(noteHistory);
+  const navigationQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const updateNoteHistory = useCallback((next: NoteHistory) => {
     noteHistoryRef.current = next;
@@ -42,12 +52,32 @@ function App() {
   }, []);
 
   const recordNoteNavigation = useCallback((id: string) => {
-    const current = noteHistoryRef.current;
-    const ids = current.ids.slice(0, current.index + 1);
-    if (ids[ids.length - 1] === id) return;
-    ids.push(id);
-    updateNoteHistory({ ids, index: ids.length - 1 });
+    updateNoteHistory(appendNoteNavigation(noteHistoryRef.current, id));
   }, [updateNoteHistory]);
+
+  const navigateToNoteById = useCallback((id: string, historyIndex?: number) => {
+    const operation = navigationQueueRef.current.then(async () => {
+      await notes.selectNote(id);
+      if (historyIndex === undefined) {
+        recordNoteNavigation(id);
+      } else {
+        updateNoteHistory({ ...noteHistoryRef.current, index: historyIndex });
+      }
+      setCollection({ type: "all" });
+    });
+    navigationQueueRef.current = operation.catch(() => undefined);
+    return operation;
+  }, [notes.selectNote, recordNoteNavigation, updateNoteHistory]);
+
+  const backlinks = useBacklinks(notes.selectedNote?.id ?? null, notes.notes, notes.selectedNote);
+  const recentNotesRevision = useMemo(
+    () => JSON.stringify(notes.notes.map(({ id, title }) => [id, title])),
+    [notes.notes],
+  );
+
+  useEffect(() => {
+    void recent.refresh().catch(() => undefined);
+  }, [notes.selectedNote?.id, recentNotesRevision, recent.refresh]);
 
   useEffect(() => {
     let active = true;
@@ -95,23 +125,17 @@ function App() {
   }, []);
 
   const moveInNoteHistory = useCallback((offset: -1 | 1) => {
-    const nextIndex = noteHistoryRef.current.index + offset;
-    const id = noteHistoryRef.current.ids[nextIndex];
-    if (!id) return;
+    const destination = moveNoteHistory(noteHistoryRef.current, offset);
+    if (!destination) return;
     void run(async () => {
-      await notes.selectNote(id);
-      updateNoteHistory({ ...noteHistoryRef.current, index: nextIndex });
-      setCollection({ type: "all" });
+      await navigateToNoteById(destination.id, destination.index);
     });
-  }, [notes.selectNote, run, updateNoteHistory]);
+  }, [navigateToNoteById, run]);
 
   const selectNote = useCallback((id: string) => {
     setSettingsOpen(false);
-    void run(async () => {
-      await notes.selectNote(id);
-      recordNoteNavigation(id);
-    });
-  }, [notes.selectNote, recordNoteNavigation, run]);
+    void run(() => navigateToNoteById(id));
+  }, [navigateToNoteById, run]);
 
   const restoreCompleted = useCallback(async () => {
     await Promise.all([
@@ -120,45 +144,45 @@ function App() {
       projects.reload(),
       tags.reload(),
     ]);
-    setCollection({ type: "all" });
-    updateNoteHistory({ ids: [], index: -1 });
-  }, [folders.reload, notes.resetAfterRestore, projects.reload, tags.reload, updateNoteHistory]);
+    await Promise.all([
+      recent.refresh(),
+      dashboard.refresh(),
+    ]);
+    setCollection({ type: "dashboard" });
+    updateNoteHistory(emptyNoteHistory);
+  }, [dashboard.refresh, folders.reload, notes.resetAfterRestore, projects.reload, recent.refresh, tags.reload, updateNoteHistory]);
 
   const selectCollection = useCallback((next: Collection) => {
     setSettingsOpen(false);
+    if ((next.type === "dashboard" || next.type === "project") && notes.isDirty) {
+      void notes.saveCurrent().catch(() => undefined);
+    }
+    if (next.type === "dashboard") {
+      void dashboard.refresh().catch(() => undefined);
+    }
     setCollection(next);
-  }, []);
+  }, [dashboard.refresh, notes.isDirty, notes.saveCurrent]);
 
   const deleteSelectedNote = useCallback((note: Note) => {
     if (!window.confirm(`Excluir a nota "${note.title}"? Essa ação não pode ser desfeita.`)) return;
     void run(async () => {
       await notes.deleteNote(note.id);
-      const current = noteHistoryRef.current;
-      const oldIndex = current.ids.lastIndexOf(note.id);
-      const ids = current.ids.filter((id) => id !== note.id);
-      let index = current.index;
-      if (current.ids[current.index] === note.id) {
-        index = Math.min(Math.max(current.index - 1, -1), ids.length - 1);
-      } else if (oldIndex >= 0 && oldIndex < current.index) {
-        index -= 1;
-      }
-      updateNoteHistory({ ids, index });
-      const previousNoteId = ids[index];
-      if (previousNoteId) {
-        await notes.selectNote(previousNoteId);
-        setCollection({ type: "all" });
+      const result = removeNoteFromHistory(noteHistoryRef.current, note.id);
+      updateNoteHistory(result.history);
+      if (result.selectedId) {
+        await navigateToNoteById(result.selectedId, result.history.index);
       }
     });
-  }, [notes.deleteNote, notes.selectNote, run, updateNoteHistory]);
+  }, [navigateToNoteById, notes.deleteNote, run, updateNoteHistory]);
 
   const createNote = useCallback((folderId?: string | null) => {
     setSettingsOpen(false);
     void run(async () => {
       const created = await notes.createNote(folderId ?? null);
-      recordNoteNavigation(created.id);
+      await navigateToNoteById(created.id);
       setCollection(folderId ? { type: "folder", id: folderId } : { type: "all" });
     });
-  }, [notes.createNote, recordNoteNavigation, run]);
+  }, [navigateToNoteById, notes.createNote, run]);
 
   const createFolder = useCallback((parentId?: string | null) => {
     const name = window.prompt("Nome da nova pasta:")?.trim();
@@ -180,8 +204,19 @@ function App() {
 
   const createProject = useCallback(() => {
     const name = window.prompt("Nome do projeto:")?.trim();
-    if (name) void run(() => projects.create(name));
-  }, [projects.create, run]);
+    if (name) {
+      void run(async () => {
+        await projects.create(name);
+        await dashboard.refresh();
+      });
+    }
+  }, [dashboard.refresh, projects.create, run]);
+
+  const updateProjectRecord = useCallback(async (project: (typeof projects.projects)[number]) => {
+    await projects.update(project);
+    await projects.reload();
+    await dashboard.refresh();
+  }, [dashboard.refresh, projects.reload, projects.update]);
 
   const editProject = useCallback((project: (typeof projects.projects)[number]) => {
     const name = window.prompt("Nome do projeto:", project.name)?.trim();
@@ -193,20 +228,25 @@ function App() {
     }
     const description = window.prompt("Descrição (opcional):", project.description ?? "");
     if (description === null) return;
-    void run(() => projects.update({
+    void run(() => updateProjectRecord({
       ...project,
       name,
       status: status as ProjectStatus,
       description: description.trim() || null,
     }));
-  }, [projects.projects, projects.update, run]);
+  }, [run, updateProjectRecord]);
+
+  const removeProjectRecord = useCallback(async (id: string) => {
+    await projects.remove(id);
+    if (collection.type === "project" && collection.id === id) {
+      setCollection({ type: "dashboard" });
+    }
+    await dashboard.refresh();
+  }, [collection, dashboard.refresh, projects.remove]);
 
   const deleteProject = useCallback((id: string) => {
-    void run(async () => {
-      await projects.remove(id);
-      if (collection.type === "project" && collection.id === id) setCollection({ type: "all" });
-    });
-  }, [collection, projects.remove, run]);
+    void run(() => removeProjectRecord(id));
+  }, [removeProjectRecord, run]);
 
   const createTag = useCallback(() => {
     const name = window.prompt("Nome da nova tag:")?.trim();
@@ -288,6 +328,9 @@ function App() {
         projects: projects.projects,
         tags: tags.tags,
         visibleNotes,
+        recentNotes: recent.recentNotes,
+        recentNotesLoading: recent.isLoading,
+        recentNotesError: recent.error,
         selectedNoteId: notes.selectedNote?.id ?? null,
         collection,
         onSelectCollection: selectCollection,
@@ -311,6 +354,26 @@ function App() {
       )}
       {settingsOpen ? (
         <BackupSettings onPrepareOperation={notes.saveCurrent} onRestored={restoreCompleted} />
+      ) : collection.type === "dashboard" ? (
+        <Dashboard
+          data={dashboard.data}
+          isLoading={dashboard.isLoading}
+          error={dashboard.error}
+          onOpenProject={(projectId) => selectCollection({ type: "project", id: projectId })}
+          onCreateProject={createProject}
+          onRefresh={dashboard.refresh}
+        />
+      ) : collection.type === "project" ? (
+        <ProjectDetails
+          projectId={collection.id}
+          onBackToDashboard={() => selectCollection({ type: "dashboard" })}
+          onSelectNote={selectNote}
+          onUpdateProject={updateProjectRecord}
+          onDeleteProject={removeProjectRecord}
+          onDataChanged={async () => {
+            await dashboard.refresh();
+          }}
+        />
       ) : (
         <>
           <div className="collection-heading">
@@ -328,6 +391,9 @@ function App() {
               tags={tags.tags}
               isDirty={notes.isDirty}
               isSaving={notes.isSaving}
+              backlinks={backlinks.backlinks}
+              backlinksLoading={backlinks.isLoading}
+              backlinksError={backlinks.error}
               onChange={notes.updateDraft}
               onSave={save}
               onToggleFavorite={() => {
@@ -336,6 +402,7 @@ function App() {
               onDeleteNote={() => {
                 if (notes.selectedNote) deleteSelectedNote(notes.selectedNote);
               }}
+              onSelectBacklink={selectNote}
               onNavigateNote={navigateToNote}
               onAddProject={(projectId, noteId) => projects.addNote(projectId, noteId)}
               onRemoveProject={(projectId, noteId) => projects.removeNote(projectId, noteId)}

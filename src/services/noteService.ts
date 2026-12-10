@@ -4,6 +4,8 @@ import type { Note } from "../types/models";
 export const noteService = {
   list: () => invoke<Note[]>("list_notes"),
   get: (id: string) => invoke<Note>("get_note", { id }),
+  backlinks: (id: string) => invoke<Note[]>("list_note_backlinks", { id }),
+  recent: () => invoke<Note[]>("list_recent_notes"),
   create: (title: string, content: string, folderId: string | null) =>
     invoke<Note>("create_note", { title, content, folderId }),
   update: (note: Note) =>

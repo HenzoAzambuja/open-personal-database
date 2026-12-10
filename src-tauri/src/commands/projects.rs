@@ -1,10 +1,27 @@
 use tauri::State;
 
-use crate::{database::AppDatabase, models::project::Project, services::project_service};
+use crate::{
+    database::AppDatabase,
+    models::project::{Project, ProjectSummary},
+    services::project_service,
+};
 
 #[tauri::command]
 pub fn list_projects(db: State<'_, AppDatabase>) -> Result<Vec<Project>, String> {
     project_service::list(&db)
+}
+
+#[tauri::command]
+pub fn list_project_summaries(db: State<'_, AppDatabase>) -> Result<Vec<ProjectSummary>, String> {
+    project_service::list_summaries(&db)
+}
+
+#[tauri::command]
+pub fn get_project_summary(
+    db: State<'_, AppDatabase>,
+    id: String,
+) -> Result<ProjectSummary, String> {
+    project_service::get_summary(&db, &id)
 }
 
 #[tauri::command]

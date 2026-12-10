@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test:links": "node --experimental-strip-types --test tests/note-links.test.mjs",
+    "test:links": "node --experimental-strip-types --test tests/note-links.test.mjs tests/note-history.test.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

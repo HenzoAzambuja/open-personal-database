@@ -93,7 +93,7 @@ export function BackupSettings({ onPrepareOperation, onRestored }: BackupSetting
   const restoreBackup = async () => {
     if (!selectedPath) return;
     const confirmed = window.confirm(
-      "A restauração substituirá as notas, pastas, projetos, tags e anexos atuais. Um backup de segurança será criado antes da troca. Deseja continuar?",
+      "A restauração substituirá as notas, pastas, projetos, tarefas, tags e anexos atuais. Um backup de segurança será criado antes da troca. Deseja continuar?",
     );
     if (!confirmed) return;
     setError(null);

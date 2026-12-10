@@ -5,3 +5,4 @@ pub mod folders;
 pub mod notes;
 pub mod projects;
 pub mod tags;
+pub mod tasks;

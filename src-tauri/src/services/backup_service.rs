@@ -15,7 +15,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::database::AppDatabase;
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
-const CURRENT_SCHEMA_VERSION: i32 = 2;
+const CURRENT_SCHEMA_VERSION: i32 = 4;
+const MIN_SUPPORTED_SCHEMA_VERSION: i32 = 2;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -710,27 +711,55 @@ fn extract_and_validate(archive_path: &Path, destination: &Path) -> Result<Backu
     if manifest.attachment_count != attachment_names.len() {
         return Err("A quantidade de anexos não corresponde ao manifesto.".to_string());
     }
-    if manifest.database_schema_version != CURRENT_SCHEMA_VERSION {
+    if !(MIN_SUPPORTED_SCHEMA_VERSION..=CURRENT_SCHEMA_VERSION)
+        .contains(&manifest.database_schema_version)
+    {
         return Err(format!(
             "A versão {} do banco não é compatível com o esquema atual ({}).",
             manifest.database_schema_version, CURRENT_SCHEMA_VERSION
         ));
     }
+    upgrade_backup_database(
+        &destination.join("database.sqlite"),
+        manifest.database_schema_version,
+    )?;
     validate_database(
         &destination.join("database.sqlite"),
         destination.join("attachments").as_path(),
         &attachment_names,
-        manifest.database_schema_version,
+        CURRENT_SCHEMA_VERSION,
     )?;
 
     Ok(BackupInfo {
         format_version: manifest.format_version,
         created_at: manifest.created_at,
         application_version: manifest.application_version,
-        database_schema_version: manifest.database_schema_version,
+        database_schema_version: CURRENT_SCHEMA_VERSION,
         attachment_count: manifest.attachment_count,
         archive_size_bytes: archive_size,
     })
+}
+
+fn upgrade_backup_database(database_path: &Path, expected_version: i32) -> Result<(), String> {
+    let mut connection = Connection::open(database_path)
+        .map_err(|error| format!("Falha ao preparar migração do banco do backup: {error}"))?;
+    let actual_version = connection
+        .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+        .map_err(|error| format!("Falha ao consultar versão do banco do backup: {error}"))?;
+    if actual_version != expected_version {
+        return Err("A versão real do banco não corresponde ao manifesto do backup.".to_string());
+    }
+    if !(MIN_SUPPORTED_SCHEMA_VERSION..=CURRENT_SCHEMA_VERSION).contains(&actual_version) {
+        return Err(format!(
+            "A versão {actual_version} do banco não é compatível com o esquema atual ({CURRENT_SCHEMA_VERSION})."
+        ));
+    }
+
+    if actual_version < CURRENT_SCHEMA_VERSION {
+        AppDatabase::run_migrations(&mut connection)
+            .map_err(|error| format!("Falha ao migrar banco do backup: {error}"))?;
+    }
+    Ok(())
 }
 
 fn validate_database(
@@ -815,6 +844,8 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "tags",
         "note_tags",
         "attachments",
+        "recent_notes",
+        "tasks",
     ]
     .into_iter()
     .collect();
@@ -826,6 +857,10 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "idx_project_notes_note",
         "idx_note_tags_tag",
         "idx_attachments_note_created",
+        "idx_recent_notes_order",
+        "idx_tasks_project",
+        "idx_tasks_status_due",
+        "idx_tasks_updated",
     ]
     .into_iter()
     .collect();
@@ -919,7 +954,10 @@ mod tests {
     use rusqlite::Connection;
     use zip::{ZipWriter, write::SimpleFileOptions};
 
-    use super::{export, inspect, restore, validate_attachment_name};
+    use super::{
+        CURRENT_SCHEMA_VERSION, MIN_SUPPORTED_SCHEMA_VERSION, export, inspect, restore,
+        validate_attachment_name,
+    };
     use crate::database::AppDatabase;
 
     struct TestDirectory(PathBuf);
@@ -942,16 +980,11 @@ mod tests {
 
     fn test_database(directory: &PathBuf) -> AppDatabase {
         let database_path = directory.join("opd.sqlite3");
-        let connection = Connection::open(&database_path).expect("test database");
+        let mut connection = Connection::open(&database_path).expect("test database");
         connection
-            .execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("initial migration");
-        connection
-            .execute_batch(include_str!("../../migrations/002_query_indexes.sql"))
-            .expect("index migration");
-        connection
-            .pragma_update(None, "user_version", 2)
-            .expect("schema version");
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("enable foreign keys");
+        AppDatabase::run_migrations(&mut connection).expect("run migrations");
         AppDatabase {
             connection: Mutex::new(connection),
             path: database_path,
@@ -966,6 +999,47 @@ mod tests {
         assert!(validate_attachment_name("C:outside.txt").is_err());
         assert!(validate_attachment_name("CON.txt").is_err());
         assert!(validate_attachment_name("LPT1").is_err());
+    }
+
+    #[test]
+    fn older_supported_backup_schemas_are_migrated_before_validation() {
+        let directory = TestDirectory::create();
+        let database_path = directory.0.join("older.sqlite3");
+        let connection = Connection::open(&database_path).expect("old test database");
+        connection
+            .execute_batch(include_str!("../../migrations/001_initial.sql"))
+            .expect("initial migration");
+        connection
+            .execute_batch(include_str!("../../migrations/002_query_indexes.sql"))
+            .expect("index migration");
+        connection
+            .pragma_update(None, "user_version", MIN_SUPPORTED_SCHEMA_VERSION)
+            .expect("old schema version");
+        drop(connection);
+
+        super::upgrade_backup_database(&database_path, MIN_SUPPORTED_SCHEMA_VERSION)
+            .expect("upgrade old backup database");
+        let connection = Connection::open(&database_path).expect("open upgraded database");
+        let version = connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+            .expect("read upgraded schema version");
+        let recent_table_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recent_notes')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check recent notes table");
+        let tasks_table_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check tasks table");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert!(recent_table_exists);
+        assert!(tasks_table_exists);
     }
 
     #[test]
@@ -999,7 +1073,7 @@ mod tests {
         let preview =
             inspect(&database, backup_path.to_str().expect("backup path")).expect("inspect backup");
         assert_eq!(preview.attachment_count, 1);
-        assert_eq!(preview.database_schema_version, 2);
+        assert_eq!(preview.database_schema_version, CURRENT_SCHEMA_VERSION);
 
         {
             let connection = database.connection.lock().expect("database lock");
@@ -1034,6 +1108,129 @@ mod tests {
             fs::read(data_dir.join("attachments/file-1.txt")).expect("restored attachment"),
             b"original"
         );
+    }
+
+    #[test]
+    fn backup_round_trip_preserves_projects_and_tasks() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(&data_dir).expect("data directory");
+        let database = test_database(&data_dir);
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute(
+                    "INSERT INTO projects (id, name, status) VALUES ('proj-1', 'Projeto Backup', 'active')",
+                    [],
+                )
+                .expect("insert project");
+            connection
+                .execute(
+                    "INSERT INTO tasks (id, project_id, title, status, priority, due_date, completed_at)
+                     VALUES ('task-1', 'proj-1', 'Tarefa 1', 'done', 'high', '2026-12-20', CURRENT_TIMESTAMP)",
+                    [],
+                )
+                .expect("insert task");
+        }
+        let backup_path = directory.0.join("tasks-backup.opd");
+        export(&database, backup_path.to_str().expect("backup path")).expect("export backup");
+
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute("DELETE FROM projects WHERE id = 'proj-1'", [])
+                .expect("delete project");
+        }
+
+        restore(&database, backup_path.to_str().expect("backup path")).expect("restore backup");
+        let connection = database.connection.lock().expect("database lock");
+        let (title, project_id, status): (String, String, String) = connection
+            .query_row(
+                "SELECT title, project_id, status FROM tasks WHERE id = 'task-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("restored task");
+        assert_eq!(title, "Tarefa 1");
+        assert_eq!(project_id, "proj-1");
+        assert_eq!(status, "done");
+    }
+
+    #[test]
+    fn backup_from_schema_v3_without_tasks_is_migrated_and_restored() {
+        let directory = TestDirectory::create();
+        let source_dir = directory.0.join("v3");
+        fs::create_dir_all(&source_dir).expect("v3 directory");
+        let v3_db_path = source_dir.join("database.sqlite");
+        {
+            let connection = Connection::open(&v3_db_path).expect("v3 database");
+            connection
+                .execute_batch(include_str!("../../migrations/001_initial.sql"))
+                .expect("001");
+            connection
+                .execute_batch(include_str!("../../migrations/002_query_indexes.sql"))
+                .expect("002");
+            connection
+                .execute_batch(include_str!("../../migrations/003_recent_notes.sql"))
+                .expect("003");
+            connection
+                .execute(
+                    "INSERT INTO projects (id, name, status) VALUES ('legacy-proj', 'Legado', 'active')",
+                    [],
+                )
+                .expect("insert legacy project");
+            connection
+                .pragma_update(None, "user_version", 3)
+                .expect("set v3");
+        }
+
+        let archive_path = directory.0.join("legacy-v3.opd");
+        let manifest_json = serde_json::json!({
+            "format_version": 1,
+            "created_at": "2026-12-01T12:00:00Z",
+            "application_version": "0.1.0",
+            "database_schema_version": 3,
+            "attachment_count": 0
+        })
+        .to_string();
+        let mut archive = ZipWriter::new(File::create(&archive_path).expect("archive file"));
+        let options = SimpleFileOptions::default();
+        archive
+            .start_file("manifest.json", options)
+            .expect("manifest entry");
+        archive
+            .write_all(manifest_json.as_bytes())
+            .expect("manifest bytes");
+        archive
+            .start_file("database.sqlite", options)
+            .expect("db entry");
+        archive
+            .write_all(&fs::read(&v3_db_path).expect("read v3 db"))
+            .expect("db bytes");
+        archive.finish().expect("finish legacy archive");
+
+        let live_dir = directory.0.join("live");
+        fs::create_dir_all(&live_dir).expect("live dir");
+        let live_db = test_database(&live_dir);
+        let preview = inspect(&live_db, archive_path.to_str().expect("archive path"))
+            .expect("inspect legacy backup");
+        assert_eq!(preview.database_schema_version, CURRENT_SCHEMA_VERSION);
+
+        restore(&live_db, archive_path.to_str().expect("archive path"))
+            .expect("restore legacy backup");
+        let connection = live_db.connection.lock().expect("live lock");
+        let project_name: String = connection
+            .query_row(
+                "SELECT name FROM projects WHERE id = 'legacy-proj'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("legacy project restored");
+        let task_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+            .expect("tasks table exists after restore");
+        assert_eq!(project_name, "Legado");
+        assert_eq!(task_count, 0);
     }
 
     #[test]

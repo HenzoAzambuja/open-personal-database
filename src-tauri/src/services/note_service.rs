@@ -20,10 +20,34 @@ pub fn list(db: &AppDatabase) -> Result<Vec<Note>, String> {
 }
 
 pub fn get(db: &AppDatabase, id: &str) -> Result<Note, String> {
-    let connection = db.connection.lock().map_err(|error| error.to_string())?;
-    note_repository::get(&connection, id)
+    let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let note = note_repository::get(&transaction, id)
         .map_err(|error| format!("Falha ao carregar nota: {error}"))?
-        .ok_or_else(|| "A nota solicitada não existe.".to_string())
+        .ok_or_else(|| "A nota solicitada não existe.".to_string())?;
+    note_repository::record_opened(&transaction, id)
+        .map_err(|error| format!("Falha ao registrar nota recente: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Falha ao confirmar a abertura da nota: {error}"))?;
+    Ok(note)
+}
+
+pub fn backlinks(db: &AppDatabase, target_id: &str) -> Result<Vec<Note>, String> {
+    let connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let target = note_repository::get(&connection, target_id)
+        .map_err(|error| format!("Falha ao carregar a nota de destino: {error}"))?
+        .ok_or_else(|| "A nota de destino não existe.".to_string())?;
+    note_repository::backlinks(&connection, &target.id, &target.title)
+        .map_err(|error| format!("Falha ao localizar backlinks: {error}"))
+}
+
+pub fn recent(db: &AppDatabase) -> Result<Vec<Note>, String> {
+    let connection = db.connection.lock().map_err(|error| error.to_string())?;
+    note_repository::recent(&connection)
+        .map_err(|error| format!("Falha ao carregar notas recentes: {error}"))
 }
 
 pub fn search(db: &AppDatabase, query: &str) -> Result<Vec<Note>, String> {
@@ -72,20 +96,29 @@ pub fn create(
     folder_id: Option<&str>,
 ) -> Result<Note, String> {
     let title = required_text(title, "O título")?;
-    let connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
     if let Some(folder_id) = folder_id {
-        if !folder_repository::exists(&connection, folder_id)
+        if !folder_repository::exists(&transaction, folder_id)
             .map_err(|error| format!("Falha ao validar a pasta: {error}"))?
         {
             return Err("A pasta selecionada não existe.".to_string());
         }
     }
     let id = Uuid::new_v4().to_string();
-    note_repository::create(&connection, &id, folder_id, &title, content)
+    note_repository::create(&transaction, &id, folder_id, &title, content)
         .map_err(|error| format!("Falha ao criar nota: {error}"))?;
-    note_repository::get(&connection, &id)
+    note_repository::record_opened(&transaction, &id)
+        .map_err(|error| format!("Falha ao registrar nota recente: {error}"))?;
+    let note = note_repository::get(&transaction, &id)
         .map_err(|error| format!("Falha ao carregar a nota criada: {error}"))?
-        .ok_or_else(|| "A nota foi criada, mas não pôde ser carregada.".to_string())
+        .ok_or_else(|| "A nota foi criada, mas não pôde ser carregada.".to_string())?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Falha ao confirmar a criação da nota: {error}"))?;
+    Ok(note)
 }
 
 pub fn update(
@@ -140,4 +173,44 @@ pub fn delete(db: &AppDatabase, id: &str) -> Result<(), String> {
         return Err("A nota solicitada não existe.".to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use rusqlite::Connection;
+
+    use super::get;
+    use crate::{database::AppDatabase, repositories::note_repository};
+
+    #[test]
+    fn opening_a_note_records_it_in_recent_notes() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("enable foreign keys");
+        connection
+            .execute_batch(include_str!("../../migrations/001_initial.sql"))
+            .expect("apply initial schema");
+        connection
+            .execute_batch(include_str!("../../migrations/003_recent_notes.sql"))
+            .expect("apply recent notes schema");
+        note_repository::create(&connection, "opened-note", None, "Opened", "")
+            .expect("create note");
+        let database = AppDatabase {
+            connection: Mutex::new(connection),
+            path: std::path::PathBuf::new(),
+        };
+
+        assert_eq!(
+            get(&database, "opened-note").expect("open note").id,
+            "opened-note"
+        );
+        let connection = database.connection.lock().expect("lock test database");
+        assert_eq!(
+            note_repository::recent(&connection).expect("load recent notes")[0].id,
+            "opened-note"
+        );
+    }
 }

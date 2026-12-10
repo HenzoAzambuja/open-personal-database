@@ -1,12 +1,14 @@
 import { useState } from "react";
 import {
   ChevronDown, ChevronRight, FilePlus2, Folder, FolderPlus, Heart,
-  Layers3, MoreHorizontal, Plus, Tag as TagIcon, Trash2, FolderKanban,
+  Layers3, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2, FolderKanban,
   Files, Pencil,
 } from "lucide-react";
 import type { Folder as FolderModel, Note, Project, Tag } from "../../types/models";
+import { RecentNotes } from "./RecentNotes";
 
 export type Collection =
+  | { type: "dashboard" }
   | { type: "all" }
   | { type: "favorites" }
   | { type: "folder"; id: string }
@@ -19,6 +21,9 @@ interface SidebarProps {
   projects: Project[];
   tags: Tag[];
   visibleNotes: Note[];
+  recentNotes: Note[];
+  recentNotesLoading: boolean;
+  recentNotesError: string | null;
   selectedNoteId: string | null;
   collection: Collection;
   onSelectCollection: (collection: Collection) => void;
@@ -103,6 +108,9 @@ export function Sidebar(props: SidebarProps) {
         <button title="Criar nota" onClick={() => props.onCreateNote(null)}><Plus size={16} /></button>
       </div>
       <nav className="primary-nav">
+        <button className={active("dashboard") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "dashboard" })}>
+          <LayoutDashboard size={16} /><span>Dashboard</span><small>{props.projects.length}</small>
+        </button>
         <button className={active("all") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "all" })}>
           <Files size={16} /><span>Todas as notas</span><small>{props.notes.length}</small>
         </button>
@@ -110,7 +118,14 @@ export function Sidebar(props: SidebarProps) {
           <Heart size={16} /><span>Favoritas</span><small>{props.notes.filter((note) => note.is_favorite).length}</small>
         </button>
       </nav>
-      {props.collection.type !== "all" && (
+      <RecentNotes
+        notes={props.recentNotes}
+        isLoading={props.recentNotesLoading}
+        error={props.recentNotesError}
+        selectedNoteId={props.selectedNoteId}
+        onSelectNote={props.onSelectNote}
+      />
+      {props.collection.type !== "all" && props.collection.type !== "dashboard" && (
         <section className="collection-note-list">
           <div className="section-heading"><span>Notas nesta visualização</span><small>{props.visibleNotes.length}</small></div>
           {props.visibleNotes.map((note) => (
@@ -161,7 +176,7 @@ export function Sidebar(props: SidebarProps) {
             </button>
             <button className="collection-delete" title="Editar projeto" onClick={() => props.onEditProject(project)}><Pencil size={13} /></button>
             <button className="collection-delete" title="Excluir projeto" onClick={() => {
-              if (window.confirm(`Excluir o projeto "${project.name}"?`)) props.onDeleteProject(project.id);
+              if (window.confirm(`Excluir o projeto "${project.name}"? As tarefas vinculadas também serão removidas, mas as notas serão preservadas.`)) props.onDeleteProject(project.id);
             }}><Trash2 size={13} /></button>
           </div>
         )) : <p className="sidebar-empty">Nenhum projeto criado.</p>}

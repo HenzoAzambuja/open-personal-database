@@ -48,11 +48,21 @@ cargo test --lib
 - Novas ligações entre notas são armazenadas como `[[note:<uuid>]]`; o título é
   resolvido na exibição, então renomeações não quebram essas ligações. A sintaxe
   antiga `[[título]]` continua resolvida por título.
+- Backlinks são consultados diretamente no Markdown pelo SQLite, procurando o
+  token UUID exato e a sintaxe legada pelo título atual. Essa consulta evita uma
+  tabela derivada que precisaria ser sincronizada a cada edição; notas excluídas
+  não são retornadas e autorreferências são descartadas.
+- As últimas 20 notas abertas ficam em `recent_notes`, com atualização e limite
+  gerenciados no backend e remoção em cascata ao excluir a nota. A migration
+  `003_recent_notes.sql` adiciona esse armazenamento sem alterar migrations
+  anteriores; backups do esquema anterior são migrados durante a validação e
+  restauração.
 - O preview intercepta cliques: apenas URLs HTTP/HTTPS são abertas pelo opener no
   navegador do sistema; links internos e âncoras são tratados localmente, e
   destinos relativos ou esquemas não permitidos não navegam o WebView.
-- Voltar/avançar percorre o histórico de notas mantido pelo estado React, sem
-  alterar o histórico de navegação do WebView.
+- Backlinks, busca, recentes e Sidebar passam pelo mesmo fluxo de seleção, que
+  salva alterações pendentes antes de trocar de nota. Voltar/avançar percorre o
+  histórico de notas mantido pelo estado React, sem alterar o histórico do WebView.
 - Backups `.opd` estão disponíveis em Configurações → Backup. A exportação cria
   um ZIP contendo `manifest.json`, uma cópia consistente do SQLite e os arquivos
   da pasta gerenciada de anexos. A importação valida o manifesto, a versão do
