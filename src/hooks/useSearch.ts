@@ -1,16 +1,23 @@
 import { useEffect, useState } from "react";
-import { noteService } from "../services/noteService";
-import type { Note } from "../types/models";
+import { searchService } from "../services/searchService";
+import type { SearchFilters, SearchResult } from "../types/models";
 
-export function useSearch(query: string) {
-  const [results, setResults] = useState<Note[]>([]);
+const PAGE_SIZE = 30;
+
+export function useSearch(query: string, filters: SearchFilters) {
+  const [results, setResults] = useState<SearchResult[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const filterKey = JSON.stringify(filters);
+
+  useEffect(() => setOffset(0), [query, filterKey]);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
+    if (!query.trim() && !Object.values(JSON.parse(filterKey) as SearchFilters).some(Boolean)) {
       setResults([]);
+      setTotal(0);
       setIsSearching(false);
       setError(null);
       return;
@@ -18,22 +25,33 @@ export function useSearch(query: string) {
     let active = true;
     setIsSearching(true);
     const timer = window.setTimeout(() => {
-      void noteService.search(trimmed).then((notes) => {
-        if (active) {
-          setResults(notes);
+      void searchService.search(query.trim(), JSON.parse(filterKey) as SearchFilters, offset)
+        .then((page) => {
+          if (!active) return;
+          setResults((current) => offset === 0 ? page.items : [...current, ...page.items]);
+          setTotal(page.total);
           setError(null);
-        }
-      }).catch((reason: unknown) => {
-        if (active) setError(`Falha na busca: ${String(reason)}`);
-      }).finally(() => {
-        if (active) setIsSearching(false);
-      });
+        })
+        .catch((reason: unknown) => {
+          if (active) setError(`Falha na busca: ${String(reason)}`);
+        })
+        .finally(() => {
+          if (active) setIsSearching(false);
+        });
     }, 250);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, filterKey, offset]);
 
-  return { results, isSearching, error };
+  return {
+    results,
+    total,
+    offset,
+    isSearching,
+    error,
+    hasMore: offset + PAGE_SIZE < total,
+    loadMore: () => setOffset((current) => current + PAGE_SIZE),
+  };
 }

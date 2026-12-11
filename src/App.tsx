@@ -23,10 +23,15 @@ import {
   type NoteHistory,
 } from "./lib/noteHistory";
 import { noteService } from "./services/noteService";
-import type { Note, NoteLinkTarget, ProjectStatus } from "./types/models";
+import type { Note, NoteLinkTarget, ProjectStatus, SearchFilters, SearchResult } from "./types/models";
 import "./App.css";
 
 const projectStatuses: ProjectStatus[] = ["active", "paused", "completed", "archived"];
+const emptySearchFilters: SearchFilters = {
+  folderId: null, favoriteOnly: false, tagId: null, updatedAfter: null, updatedBefore: null,
+  projectStatus: null, projectId: null, taskStatus: null, taskPriority: null,
+  dueAfter: null, dueBefore: null, overdueOnly: false,
+};
 
 function App() {
   const notes = useNotes();
@@ -36,8 +41,10 @@ function App() {
   const dashboard = useDashboard();
   const tags = useTags();
   const [query, setQuery] = useState("");
-  const search = useSearch(query);
+  const [searchFilters, setSearchFilters] = useState<SearchFilters>(emptySearchFilters);
+  const search = useSearch(query, searchFilters);
   const [collection, setCollection] = useState<Collection>({ type: "dashboard" });
+  const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
   const [collectionNotes, setCollectionNotes] = useState<Note[]>([]);
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -162,6 +169,23 @@ function App() {
     }
     setCollection(next);
   }, [dashboard.refresh, notes.isDirty, notes.saveCurrent]);
+
+  const selectSearchResult = useCallback((result: SearchResult) => {
+    setQuery("");
+    setSearchFilters(emptySearchFilters);
+    setTaskToOpen(result.entityType === "task" ? result.entityId : null);
+    if (result.entityType === "note") {
+      selectNote(result.entityId);
+    } else if (result.entityType === "folder") {
+      selectCollection({ type: "folder", id: result.entityId });
+    } else if (result.entityType === "tag") {
+      selectCollection({ type: "tag", id: result.entityId });
+    } else if (result.entityType === "project") {
+      selectCollection({ type: "project", id: result.entityId });
+    } else if (result.projectId) {
+      selectCollection({ type: "project", id: result.projectId });
+    }
+  }, [selectCollection, selectNote]);
 
   const deleteSelectedNote = useCallback((note: Note) => {
     if (!window.confirm(`Excluir a nota "${note.title}"? Essa ação não pode ser desfeita.`)) return;
@@ -305,18 +329,22 @@ function App() {
       header={{
         query,
         results: search.results,
+        totalResults: search.total,
+        hasMore: search.hasMore,
         isSearching: search.isSearching,
         isDirty: notes.isDirty,
         isSaving: notes.isSaving,
         canGoBack: noteHistory.index > 0,
         canGoForward: noteHistory.index >= 0 && noteHistory.index < noteHistory.ids.length - 1,
         isSettingsOpen: settingsOpen,
+        filters: searchFilters,
+        folders: folders.folders,
+        projects: projects.projects,
+        tags: tags.tags,
         onQueryChange: setQuery,
-        onSelectResult: (id) => {
-          setQuery("");
-          setCollection({ type: "all" });
-          selectNote(id);
-        },
+        onFiltersChange: setSearchFilters,
+        onLoadMore: search.loadMore,
+        onSelectResult: selectSearchResult,
         onSave: save,
         onGoBack: () => moveInNoteHistory(-1),
         onGoForward: () => moveInNoteHistory(1),
@@ -366,6 +394,8 @@ function App() {
       ) : collection.type === "project" ? (
         <ProjectDetails
           projectId={collection.id}
+          taskIdToOpen={taskToOpen}
+          onTaskOpened={() => setTaskToOpen(null)}
           onBackToDashboard={() => selectCollection({ type: "dashboard" })}
           onSelectNote={selectNote}
           onUpdateProject={updateProjectRecord}

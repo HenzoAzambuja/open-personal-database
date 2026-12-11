@@ -126,3 +126,45 @@ export interface BackupOperationResult {
   backup_path: string;
   safety_backup_path: string | null;
 }
+
+export interface SearchFilters {
+  folderId: string | null;
+  favoriteOnly: boolean;
+  tagId: string | null;
+  updatedAfter: string | null;
+  updatedBefore: string | null;
+  projectStatus: ProjectStatus | null;
+  projectId: string | null;
+  taskStatus: TaskStatus | null;
+  taskPriority: TaskPriority | null;
+  dueAfter: string | null;
+  dueBefore: string | null;
+  overdueOnly: boolean;
+}
+
+export interface SearchResult {
+  entityType: "note" | "folder" | "project" | "task" | "tag";
+  entityId: string;
+  title: string;
+  snippet: string;
+  folderId: string | null;
+  folderName: string | null;
+  updatedAt: string | null;
+  isFavorite: boolean | null;
+  description: string | null;
+  status: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  priority: string | null;
+  dueDate: string | null;
+  isOverdue: boolean | null;
+  color: string | null;
+  rank: number;
+}
+
+export interface SearchPage {
+  items: SearchResult[];
+  total: number;
+  limit: number;
+  offset: number;
+}

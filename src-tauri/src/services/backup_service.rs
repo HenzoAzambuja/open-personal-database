@@ -15,7 +15,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::database::AppDatabase;
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
-const CURRENT_SCHEMA_VERSION: i32 = 4;
+const CURRENT_SCHEMA_VERSION: i32 = 5;
 const MIN_SUPPORTED_SCHEMA_VERSION: i32 = 2;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -344,7 +344,9 @@ fn replace_database(db: &AppDatabase, source_path: &Path) -> Result<(), String> 
         .connection
         .lock()
         .map_err(|error| format!("Falha ao bloquear banco para restauração: {error}"))?;
-    replace_database_connection(&source, &mut target)
+    replace_database_connection(&source, &mut target)?;
+    crate::repositories::search_repository::rebuild(&target)
+        .map_err(|error| format!("Falha ao reconstruir o índice após restauração: {error}"))
 }
 
 fn replace_database_connection(source: &Connection, target: &mut Connection) -> Result<(), String> {
@@ -846,6 +848,12 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "attachments",
         "recent_notes",
         "tasks",
+        "search_index",
+        "search_index_content",
+        "search_index_data",
+        "search_index_idx",
+        "search_index_docsize",
+        "search_index_config",
     ]
     .into_iter()
     .collect();
@@ -864,8 +872,28 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
     ]
     .into_iter()
     .collect();
+    let expected_triggers: HashSet<&str> = [
+        "search_notes_insert",
+        "search_notes_update",
+        "search_notes_delete",
+        "search_folders_insert",
+        "search_folders_update",
+        "search_folders_delete",
+        "search_projects_insert",
+        "search_projects_update",
+        "search_projects_delete",
+        "search_tasks_insert",
+        "search_tasks_update",
+        "search_tasks_delete",
+        "search_tags_insert",
+        "search_tags_update",
+        "search_tags_delete",
+    ]
+    .into_iter()
+    .collect();
     let mut tables = HashSet::new();
     let mut indexes = HashSet::new();
+    let mut triggers = HashSet::new();
     let mut statement = connection
         .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
         .map_err(|error| format!("Falha ao verificar estrutura do banco: {error}"))?;
@@ -884,6 +912,9 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
             "index" if expected_indexes.contains(name.as_str()) => {
                 indexes.insert(name);
             }
+            "trigger" if expected_triggers.contains(name.as_str()) => {
+                triggers.insert(name);
+            }
             _ => {
                 return Err(format!(
                     "O banco contém estrutura não permitida: {kind} {name}"
@@ -891,8 +922,11 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
             }
         }
     }
-    if tables.len() != expected_tables.len() || indexes.len() != expected_indexes.len() {
-        return Err("O banco não possui todas as tabelas e índices esperados.".to_string());
+    if tables.len() != expected_tables.len()
+        || indexes.len() != expected_indexes.len()
+        || triggers.len() != expected_triggers.len()
+    {
+        return Err("O banco não possui todos os objetos de schema esperados.".to_string());
     }
     Ok(())
 }
@@ -1104,6 +1138,14 @@ mod tests {
             })
             .expect("restored note");
         assert_eq!(title, "Original");
+        let indexed_note_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM search_index WHERE search_index MATCH '\"Original\"' AND entity_type = 'note'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("restored note is indexed");
+        assert_eq!(indexed_note_count, 1);
         assert_eq!(
             fs::read(data_dir.join("attachments/file-1.txt")).expect("restored attachment"),
             b"original"

@@ -4,5 +4,6 @@ pub mod database;
 pub mod folders;
 pub mod notes;
 pub mod projects;
+pub mod search;
 pub mod tags;
 pub mod tasks;

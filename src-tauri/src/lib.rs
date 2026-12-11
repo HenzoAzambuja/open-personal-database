@@ -39,6 +39,8 @@ pub fn run() {
             commands::notes::list_note_project_ids,
             commands::notes::list_note_tag_ids,
             commands::notes::search_notes,
+            commands::search::search_all,
+            commands::search::rebuild_search_index,
             commands::notes::set_note_favorite,
             commands::folders::list_folders,
             commands::folders::create_folder,

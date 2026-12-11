@@ -29,6 +29,8 @@ interface ProjectDetailsProps {
   onUpdateProject: (project: Project) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onDataChanged: () => Promise<void>;
+  taskIdToOpen?: string | null;
+  onTaskOpened?: (taskId: string) => void;
 }
 
 export function ProjectDetails({
@@ -38,6 +40,8 @@ export function ProjectDetails({
   onUpdateProject,
   onDeleteProject,
   onDataChanged,
+  taskIdToOpen = null,
+  onTaskOpened,
 }: ProjectDetailsProps) {
   const details = useProjectDetails(projectId);
   const [filters, setFilters] = useState<TaskFilterState>(defaultTaskFilters);
@@ -57,6 +61,15 @@ export function ProjectDetails({
     setIsEditingProject(false);
     setProjectError(null);
   }, [projectId]);
+
+  useEffect(() => {
+    if (!taskIdToOpen) return;
+    const task = details.tasks.find((item) => item.id === taskIdToOpen);
+    if (!task) return;
+    setEditingTask(task);
+    setTaskModalOpen(true);
+    onTaskOpened?.(task.id);
+  }, [details.tasks, onTaskOpened, taskIdToOpen]);
 
   useEffect(() => {
     if (!details.summary) return;

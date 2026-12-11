@@ -76,6 +76,14 @@ impl AppDatabase {
             transaction.commit()?;
         }
 
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 5 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../../migrations/005_search_fts.sql"))?;
+            transaction.pragma_update(None, "user_version", 5)?;
+            transaction.commit()?;
+        }
+
         Ok(())
     }
 }
