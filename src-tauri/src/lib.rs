@@ -70,8 +70,11 @@ pub fn run() {
             commands::tags::remove_tag_from_note,
             commands::attachments::list_note_attachments,
             commands::attachments::add_attachment,
+            commands::attachments::add_dropped_attachment,
             commands::attachments::get_attachment,
-            commands::attachments::delete_attachment
+            commands::attachments::delete_attachment,
+            commands::attachments::get_attachment_managed_path,
+            commands::attachments::export_attachment
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar o aplicativo");

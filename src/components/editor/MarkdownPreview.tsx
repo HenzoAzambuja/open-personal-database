@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { attachmentService } from "../../services/attachmentService";
 import {
@@ -14,67 +14,69 @@ interface MarkdownPreviewProps {
   content: string;
   notes: Note[];
   onNavigateNote: (target: NoteLinkTarget) => void;
+  onOpenAttachment: (id: string) => void;
   onError: (message: string) => void;
 }
 
-function asDataUri(bytes: number[], mimeType: string | null) {
-  const data = new Uint8Array(bytes);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < data.length; offset += chunkSize) {
-    binary += String.fromCharCode(...data.subarray(offset, offset + chunkSize));
-  }
-  return `data:${mimeType || "application/octet-stream"};base64,${btoa(binary)}`;
-}
-
-export function MarkdownPreview({ content, notes, onNavigateNote, onError }: MarkdownPreviewProps) {
-  const [attachmentSources, setAttachmentSources] = useState<Record<string, string>>({});
-  const attachmentIds = useMemo(() => {
-    const matches = Array.from(
-      content.matchAll(/!\[[^\]]*\]\(attachment:([0-9a-f-]+)\)/gi),
-      (match) => match[1],
-    );
-    return Array.from(new Set(matches));
-  }, [content]);
-  const attachmentKey = attachmentIds.join(",");
-
+export function MarkdownPreview({ content, notes, onNavigateNote, onOpenAttachment, onError }: MarkdownPreviewProps) {
   useEffect(() => {
     let active = true;
-    if (!attachmentIds.length) {
-      setAttachmentSources({});
-      return;
-    }
-    void Promise.all(attachmentIds.map(async (id) => {
-      const data = await attachmentService.get(id);
-      return [id, asDataUri(data.bytes, data.attachment.mime_type)] as const;
-    })).then((entries) => {
-      if (active) setAttachmentSources(Object.fromEntries(entries));
-    }).catch((reason: unknown) => {
-      if (active) onError(`Não foi possível exibir uma imagem anexada: ${String(reason)}`);
-    });
-    return () => { active = false; };
-  }, [attachmentKey, onError]);
+    const createdUrls: string[] = [];
+    const images = Array.from(document.querySelectorAll<HTMLImageElement>(".markdown-preview img[src^='#attachment-preview/']"));
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const image = entry.target as HTMLImageElement;
+        observer.unobserve(image);
+        const id = image.getAttribute("src")?.slice("#attachment-preview/".length);
+        if (!id) continue;
+        image.dataset.attachmentId = id;
+        void attachmentService.get(id).then((data) => {
+          if (!active) return;
+          if (!data.attachment.mime_type?.startsWith("image/") || data.attachment.mime_type === "image/svg+xml") {
+            image.alt = "O anexo referenciado não é uma imagem compatível";
+            image.removeAttribute("src");
+            return;
+          }
+          const url = URL.createObjectURL(new Blob([new Uint8Array(data.bytes)], { type: data.attachment.mime_type }));
+          createdUrls.push(url);
+          image.src = url;
+          image.onerror = () => { image.alt = "Imagem anexada indisponível"; image.removeAttribute("src"); };
+        }).catch(() => { if (active) { image.alt = "Anexo removido ou indisponível"; image.removeAttribute("src"); } });
+      }
+    }, { rootMargin: "200px" });
+    images.forEach((image) => observer.observe(image));
+    return () => { active = false; observer.disconnect(); createdUrls.forEach(URL.revokeObjectURL); };
+  }, [content]);
 
   const html = useMemo(() => {
     let markdown = content.replace(/\[\[([^\]]+)\]\]/g, (_match, target: string) =>
       renderWikiLinkTarget(target, notes),
     );
-    markdown = markdown.replace(
-      /!\[([^\]]*)\]\(attachment:([0-9a-f-]+)\)/gi,
-      (original, alt: string, id: string) => attachmentSources[id]
-        ? `![${alt}](${attachmentSources[id]})`
-        : original,
-    );
+    markdown = markdown.replace(/!\[([^\]]*)\]\(attachment:([0-9a-f-]+)\)/gi, "![$1](#attachment-preview/$2)");
+    markdown = markdown.replace(/\]\(attachment:([0-9a-f-]+)\)/gi, "](#attachment/$1)");
     return DOMPurify.sanitize(marked.parse(markdown, { async: false }));
-  }, [attachmentSources, content, notes]);
+  }, [content, notes]);
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const image = target.closest("img[data-attachment-id]");
+    if (image) {
+      const id = image.getAttribute("data-attachment-id");
+      if (id) onOpenAttachment(id);
+      return;
+    }
     const anchor = target.closest("a");
     if (!anchor) return;
     event.preventDefault();
-    const action = classifyPreviewHref(anchor.getAttribute("href"));
+    const href = anchor.getAttribute("href");
+    const attachmentMatch = /^#attachment\/([0-9a-f-]+)$/i.exec(href ?? "");
+    if (attachmentMatch) {
+      onOpenAttachment(attachmentMatch[1]);
+      return;
+    }
+    const action = classifyPreviewHref(href);
     void dispatchPreviewLinkAction(action, {
       navigateNote: onNavigateNote,
       navigateAnchor: (id) => {

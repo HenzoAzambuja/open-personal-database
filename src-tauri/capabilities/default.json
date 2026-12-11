@@ -6,6 +6,20 @@
   "permissions": [
     "core:default",
     "opener:default",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [{ "path": "$APPDATA/attachments/**" }],
+      "deny": [
+        { "path": "$APPDATA/attachments/**/*.svg" },
+        { "path": "$APPDATA/attachments/**/*.SVG" },
+        { "path": "$APPDATA/attachments/**/*.Svg" },
+        { "path": "$APPDATA/attachments/**/*.sVG" },
+        { "path": "$APPDATA/attachments/**/*.svG" },
+        { "path": "$APPDATA/attachments/**/*.sVg" },
+        { "path": "$APPDATA/attachments/**/*.SvG" },
+        { "path": "$APPDATA/attachments/**/*.SVg" }
+      ]
+    },
     "dialog:allow-open",
     "dialog:allow-save"
   ]

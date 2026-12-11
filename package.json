@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test:links": "node --experimental-strip-types --test tests/note-links.test.mjs tests/note-history.test.mjs",
+    "test:attachments": "node --experimental-strip-types --test tests/attachment-types.test.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -18,6 +19,7 @@
     "dompurify": "^3.5.1",
     "lucide-react": "^1.89.0",
     "marked": "^18.4.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tailwindcss": "^4.3.5"

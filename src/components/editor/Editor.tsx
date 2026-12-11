@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Download, Eye, FilePlus2, FileText, Heart, ImagePlus, Paperclip, PencilLine,
-  Save, Trash2, Upload, X,
+  Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
 } from "lucide-react";
+import { openPath } from "@tauri-apps/plugin-opener";
+import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
 import { insertNoteLinkAtRange } from "../../lib/noteLinks";
@@ -11,6 +12,7 @@ import { BacklinksPanel } from "../layout/BacklinksPanel";
 import { EditorStats } from "./EditorStats";
 import { EditorToolbar } from "./EditorToolbar";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { AttachmentPanel } from "./AttachmentPanel";
 import { TableOfContents } from "./TableOfContents";
 
 interface EditorProps {
@@ -37,6 +39,7 @@ interface EditorProps {
 }
 
 type ViewMode = "edit" | "preview" | "split";
+const AttachmentViewer = lazy(() => import("./AttachmentViewer").then((module) => ({ default: module.AttachmentViewer })));
 
 export function Editor(props: EditorProps) {
   const { note } = props;
@@ -45,15 +48,19 @@ export function Editor(props: EditorProps) {
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [attachmentStatus, setAttachmentStatus] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
+  const [viewerAttachment, setViewerAttachment] = useState<Attachment | null>(null);
   const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
+  const currentNoteIdRef = useRef(note?.id);
+  const attachmentUploadQueueRef = useRef<Promise<void>>(Promise.resolve());
+  currentNoteIdRef.current = note?.id;
   const availableNotes = props.notes.filter((item) => item.id !== note?.id);
   const notePickerResults = availableNotes.filter((item) =>
     item.title.toLocaleLowerCase().includes(notePickerQuery.trim().toLocaleLowerCase()),
@@ -66,6 +73,8 @@ export function Editor(props: EditorProps) {
   useEffect(() => {
     setMode("edit");
     setEditorError(null);
+    setAttachmentStatus(null);
+    setViewerAttachment(null);
   }, [note?.id]);
 
   useEffect(() => {
@@ -77,6 +86,7 @@ export function Editor(props: EditorProps) {
     }
     let active = true;
     setIsLoadingAttachments(true);
+    setAttachments([]);
     void Promise.all([
       attachmentService.list(note.id),
       noteService.projectIds(note.id),
@@ -159,48 +169,90 @@ export function Editor(props: EditorProps) {
     headingsInPreview?.[index]?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const refreshAttachments = async () => {
-    if (!note) return;
-    setAttachments(await attachmentService.list(note.id));
+  const refreshAttachments = async (noteId: string) => {
+    const nextAttachments = await attachmentService.list(noteId);
+    if (currentNoteIdRef.current === noteId) setAttachments(nextAttachments);
   };
 
-  const uploadFiles = async (files: FileList | null) => {
-    if (!note || !files?.length) return;
-    setIsUploading(true);
-    setEditorError(null);
-    try {
-      for (const file of Array.from(files)) await attachmentService.add(note.id, file);
-      await refreshAttachments();
-    } catch (reason) {
-      setEditorError(`Falha ao adicionar anexo: ${String(reason)}`);
-    } finally {
+  const queueAttachmentUploads = (noteId: string, items: Array<{ name: string; upload: () => Promise<unknown> }>) => {
+    const processBatch = async () => {
+      setIsUploading(true);
+      setEditorError(null);
+      setAttachmentStatus(null);
+      const failures: string[] = [];
+      let uploaded = 0;
+      for (const item of items) {
+        try {
+          await item.upload();
+          uploaded += 1;
+        } catch (reason) {
+          failures.push(`${item.name}: ${String(reason)}`);
+        }
+      }
+      try {
+        await refreshAttachments(noteId);
+      } catch (reason) {
+        failures.push(`Falha ao atualizar a lista: ${String(reason)}`);
+      }
+      if (currentNoteIdRef.current === noteId) {
+        if (uploaded) setAttachmentStatus(`${uploaded} arquivo(s) adicionado(s).`);
+        if (failures.length) setEditorError(`Falha em ${failures.length} item(ns): ${failures.join("; ")}`);
+      }
       setIsUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+    };
+    const queuedBatch = attachmentUploadQueueRef.current.then(processBatch, processBatch);
+    attachmentUploadQueueRef.current = queuedBatch.catch((reason: unknown) => {
+      if (currentNoteIdRef.current === noteId) setEditorError(`Falha inesperada no upload: ${String(reason)}`);
+    });
+  };
+
+  const uploadFiles = (files: FileList | File[] | null) => {
+    if (!note || !files?.length) return;
+    const noteId = note.id;
+    const items = Array.from(files, (file) => ({
+      name: file.name,
+      upload: () => {
+        if (file.size > 50 * 1024 * 1024) return Promise.reject(new Error("Excede o limite de 50 MiB."));
+        return attachmentService.add(noteId, file);
+      },
+    }));
+    queueAttachmentUploads(noteId, items);
+  };
+
+  const uploadDroppedPaths = (paths: string[]) => {
+    if (!note || !paths.length) return;
+    const noteId = note.id;
+    const items = paths.map((path) => ({
+      name: path.split(/[\\/]/).pop() || path,
+      upload: () => attachmentService.addDroppedPath(noteId, path),
+    }));
+    queueAttachmentUploads(noteId, items);
+  };
+
+  const openAttachmentExternally = async (attachment: Attachment) => {
+    try {
+      await openPath(await attachmentService.managedPath(attachment.id));
+    } catch (reason) {
+      setEditorError(`Falha ao abrir anexo externamente: ${String(reason)}`);
     }
   };
 
-  const downloadAttachment = async (id: string) => {
+  const exportAttachment = async (attachment: Attachment) => {
     try {
-      const result = await attachmentService.get(id);
-      const blob = new Blob([new Uint8Array(result.bytes).buffer], {
-        type: result.attachment.mime_type || "application/octet-stream",
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = result.attachment.filename;
-      link.click();
-      URL.revokeObjectURL(url);
+      const destination = await chooseSavePath({ defaultPath: attachment.filename, title: "Salvar cópia do anexo" });
+      if (!destination) return;
+      await attachmentService.export(attachment.id, destination);
     } catch (reason) {
-      setEditorError(`Falha ao abrir anexo: ${String(reason)}`);
+      setEditorError(`Falha ao exportar anexo: ${String(reason)}`);
     }
   };
 
   const removeAttachment = async (attachment: Attachment) => {
-    if (!window.confirm(`Remover o anexo "${attachment.filename}"?`)) return;
+    if (!note || !window.confirm(`Remover o anexo "${attachment.filename}"?`)) return;
+    const noteId = note.id;
     try {
       await attachmentService.delete(attachment.id);
-      await refreshAttachments();
+      await refreshAttachments(noteId);
     } catch (reason) {
       setEditorError(`Falha ao remover anexo: ${String(reason)}`);
     }
@@ -240,6 +292,7 @@ export function Editor(props: EditorProps) {
   return (
     <section className="editor">
       {editorError && <p className="editor-error" role="alert">{editorError}</p>}
+      {attachmentStatus && <p className="attachment-success" role="status">{attachmentStatus}</p>}
       <div className="editor-header">
         <div className="editor-title-area">
           <input
@@ -323,36 +376,30 @@ export function Editor(props: EditorProps) {
               content={note.content}
               notes={props.notes}
               onNavigateNote={props.onNavigateNote}
+              onOpenAttachment={(id) => {
+                const attachment = attachments.find((item) => item.id === id);
+                if (attachment) setViewerAttachment(attachment);
+                else setEditorError("O anexo referenciado não existe mais nesta nota.");
+              }}
               onError={setEditorError}
             />
           </div>
         )}
       </div>
       {mode !== "edit" && <TableOfContents headings={headings} onNavigate={navigateToHeading} />}
-      <section className="attachments-panel">
-        <div className="attachments-heading">
-          <div><Paperclip size={15} /><strong>Anexos</strong><span>{attachments.length}</span></div>
-          <button className="subtle-button" onClick={() => fileInputRef.current?.click()} disabled={isUploading}>
-            <Upload size={14} />{isUploading ? "Enviando..." : "Adicionar"}
-          </button>
-          <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => void uploadFiles(event.currentTarget.files)} />
-        </div>
-        {isLoadingAttachments ? <p className="attachment-empty">Carregando...</p> : attachments.length === 0 ? (
-          <p className="attachment-empty">Nenhum arquivo anexado.</p>
-        ) : (
-          <div className="attachment-list">{attachments.map((attachment) => (
-            <div className="attachment-row" key={attachment.id}>
-              <FileText size={15} /><span>{attachment.filename}</span>
-              <small>{attachment.size_bytes ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB` : ""}</small>
-              {attachment.mime_type?.startsWith("image/") && (
-                <button title="Inserir imagem no texto" onClick={() => insertAttachmentImage(attachment)}><ImagePlus size={14} /></button>
-              )}
-              <button title="Baixar arquivo" onClick={() => void downloadAttachment(attachment.id)}><Download size={14} /></button>
-              <button title="Remover anexo" onClick={() => void removeAttachment(attachment)}><Trash2 size={14} /></button>
-            </div>
-          ))}</div>
-        )}
-      </section>
+      <AttachmentPanel
+        attachments={attachments}
+        isLoading={isLoadingAttachments}
+        isUploading={isUploading}
+        onUpload={uploadFiles}
+        onUploadPaths={uploadDroppedPaths}
+        onUploadError={setEditorError}
+        onView={setViewerAttachment}
+        onInsertImage={insertAttachmentImage}
+        onOpenExternal={(attachment) => void openAttachmentExternally(attachment)}
+        onExport={(attachment) => void exportAttachment(attachment)}
+        onRemove={(attachment) => void removeAttachment(attachment)}
+      />
       <BacklinksPanel
         notes={props.backlinks}
         isLoading={props.backlinksLoading}
@@ -406,6 +453,12 @@ export function Editor(props: EditorProps) {
           </section>
         </div>
       )}
+      {viewerAttachment && <Suspense fallback={<div className="attachment-viewer-backdrop"><p className="attachment-viewer-message">Carregando visualizador...</p></div>}><AttachmentViewer
+        attachments={attachments.filter((attachment) => attachment.mime_type !== "image/svg+xml")}
+        selected={viewerAttachment}
+        onSelect={setViewerAttachment}
+        onClose={() => setViewerAttachment(null)}
+      /></Suspense>}
     </section>
   );
 }
