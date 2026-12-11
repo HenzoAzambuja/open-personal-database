@@ -1,6 +1,94 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{HashMap, HashSet};
 
-use crate::models::note::Note;
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use crate::models::{note::Note, note_link::NoteLinkResolution};
+
+#[derive(Debug)]
+struct ParsedWikiLink {
+    target_key: Option<String>,
+    occurrence: i64,
+    stable_id: Option<String>,
+}
+
+fn normalize_title(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
+fn stable_note_id(target: &str) -> Option<String> {
+    let target = target.trim();
+    let prefix = target.get(..5)?;
+    if !prefix.eq_ignore_ascii_case("note:") {
+        return None;
+    }
+    Uuid::parse_str(&target[5..])
+        .ok()
+        .map(|uuid| uuid.to_string())
+}
+
+fn parse_wiki_links(content: &str) -> Vec<ParsedWikiLink> {
+    let mut links = Vec::new();
+    let mut occurrences = HashMap::<String, i64>::new();
+    let mut remaining = content;
+
+    while let Some(open) = remaining.find("[[") {
+        let target_content = &remaining[open + 2..];
+        let Some(close) = target_content.find("]]") else {
+            break;
+        };
+        let target = target_content[..close].trim().to_string();
+        if !target.is_empty() {
+            let stable_id = stable_note_id(&target);
+            let (target_key, occurrence) = if stable_id.is_some() {
+                (None, 0)
+            } else {
+                let key = normalize_title(&target);
+                let occurrence = occurrences.entry(key.clone()).or_insert(0);
+                let index = *occurrence;
+                *occurrence += 1;
+                (Some(key), index)
+            };
+            links.push(ParsedWikiLink {
+                target_key,
+                occurrence,
+                stable_id,
+            });
+        }
+        remaining = &target_content[close + 2..];
+    }
+
+    links
+}
+
+fn title_index(notes: &[Note]) -> HashMap<String, Vec<String>> {
+    let mut titles = HashMap::<String, Vec<String>>::new();
+    for note in notes {
+        let key = normalize_title(&note.title);
+        if !key.is_empty() {
+            titles.entry(key).or_default().push(note.id.clone());
+        }
+    }
+    titles
+}
+
+fn title_index_from_connection(
+    connection: &Connection,
+) -> rusqlite::Result<HashMap<String, Vec<String>>> {
+    let mut statement = connection.prepare("SELECT id, title FROM notes")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut titles = HashMap::<String, Vec<String>>::new();
+    for row in rows {
+        let (id, title) = row?;
+        let key = normalize_title(&title);
+        if !key.is_empty() {
+            titles.entry(key).or_default().push(id);
+        }
+    }
+    Ok(titles)
+}
 
 fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     Ok(Note {
@@ -38,38 +126,200 @@ pub fn backlinks(
     target_id: &str,
     target_title: &str,
 ) -> rusqlite::Result<Vec<Note>> {
+    let titles = title_index_from_connection(connection)?;
+    let mut mappings = HashMap::<(String, String, i64), Option<String>>::new();
+    let mut statement = connection
+        .prepare("SELECT source_note_id, target_key, occurrence, target_note_id FROM note_links")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (source_id, key, occurrence, destination_id) = row?;
+        mappings.insert((source_id, key, occurrence), destination_id);
+    }
+
+    let normalized_target_title = normalize_title(target_title);
     let mut statement = connection.prepare(
         "SELECT id, folder_id, title, content, is_favorite, created_at, updated_at
          FROM notes
-         WHERE id != ?1
-           AND instr(content, '[[') > 0
+         WHERE id != ?1 AND instr(content, '[[') > 0
          ORDER BY title COLLATE NOCASE, id",
     )?;
-    let mut candidates: Vec<Note> = statement
+    let candidates = statement
         .query_map([target_id], map_note)?
-        .collect::<rusqlite::Result<_>>()?;
-    let stable_target = format!("note:{target_id}");
-    let normalized_title = target_title.to_lowercase();
-    candidates.retain(|note| {
-        let mut content = note.content.as_str();
-        while let Some(open) = content.find("[[") {
-            let target = &content[open + 2..];
-            let Some(close) = target.find("]]") else {
-                break;
-            };
-            let destination = target[..close].trim();
-            if destination.eq_ignore_ascii_case(&stable_target)
-                || destination.to_lowercase() == normalized_title
-            {
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut backlinks = Vec::new();
+    for note in candidates {
+        let linked = parse_wiki_links(&note.content).into_iter().any(|link| {
+            if link.stable_id.as_deref() == Some(target_id) {
                 return true;
             }
-            content = &target[close + 2..];
+            let Some(key) = link.target_key else {
+                return false;
+            };
+            let mapping_key = (note.id.clone(), key.clone(), link.occurrence);
+            if let Some(mapped_id) = mappings.get(&mapping_key) {
+                return mapped_id.as_deref() == Some(target_id);
+            }
+            key == normalized_target_title
+                && titles
+                    .get(&key)
+                    .is_some_and(|matches| matches.len() == 1 && matches[0] == target_id)
+        });
+        if linked {
+            backlinks.push(note);
         }
-        false
-    });
-    Ok(candidates)
+    }
+    Ok(backlinks)
 }
 
+pub fn link_resolutions(
+    connection: &Connection,
+    source_note_id: &str,
+) -> rusqlite::Result<Vec<NoteLinkResolution>> {
+    let mut statement = connection.prepare(
+        "SELECT target_key, occurrence, target_note_id
+         FROM note_links WHERE source_note_id = ?1
+         ORDER BY target_key, occurrence",
+    )?;
+    statement
+        .query_map([source_note_id], |row| {
+            Ok(NoteLinkResolution {
+                target_key: row.get(0)?,
+                occurrence: row.get(1)?,
+                target_id: row.get(2)?,
+            })
+        })?
+        .collect()
+}
+
+pub fn sync_title_links(
+    connection: &Connection,
+    source_note_id: &str,
+    content: &str,
+) -> rusqlite::Result<()> {
+    let references = parse_wiki_links(content)
+        .into_iter()
+        .filter_map(|link| link.target_key.map(|key| (key, link.occurrence)))
+        .collect::<Vec<_>>();
+    if references.is_empty() {
+        connection.execute(
+            "DELETE FROM note_links WHERE source_note_id = ?1",
+            [source_note_id],
+        )?;
+        return Ok(());
+    }
+
+    let previous: HashMap<(String, i64), Option<String>> = {
+        let mut statement = connection.prepare(
+            "SELECT target_key, occurrence, target_note_id
+             FROM note_links WHERE source_note_id = ?1",
+        )?;
+        statement
+            .query_map([source_note_id], |row| {
+                Ok(((row.get(0)?, row.get(1)?), row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let titles = title_index_from_connection(connection)?;
+
+    connection.execute(
+        "DELETE FROM note_links WHERE source_note_id = ?1",
+        [source_note_id],
+    )?;
+    for (key, occurrence) in references {
+        let map_key = (key.clone(), occurrence);
+        let target_id = match previous.get(&map_key) {
+            Some(previous_target) => previous_target.clone(),
+            None => titles
+                .get(&key)
+                .filter(|matches| matches.len() == 1)
+                .and_then(|matches| matches.first().cloned()),
+        };
+        if previous.contains_key(&map_key) || target_id.is_some() {
+            connection.execute(
+                "INSERT INTO note_links (source_note_id, target_note_id, target_key, occurrence)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![source_note_id, target_id, key, occurrence],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn resolve_unmapped_title_links(connection: &Connection) -> rusqlite::Result<()> {
+    let notes = list(connection)?;
+    let titles = title_index(&notes);
+    let mut mapped = HashSet::<(String, String, i64)>::new();
+    let mut statement =
+        connection.prepare("SELECT source_note_id, target_key, occurrence FROM note_links")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    for row in rows {
+        mapped.insert(row?);
+    }
+
+    for source in notes {
+        for link in parse_wiki_links(&source.content) {
+            let Some(key) = link.target_key else {
+                continue;
+            };
+            let map_key = (source.id.clone(), key.clone(), link.occurrence);
+            if mapped.contains(&map_key) {
+                continue;
+            }
+            let Some(matches) = titles.get(&key).filter(|matches| matches.len() == 1) else {
+                continue;
+            };
+            let target_id = &matches[0];
+            connection.execute(
+                "INSERT INTO note_links (source_note_id, target_note_id, target_key, occurrence)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![source.id, target_id, key, link.occurrence],
+            )?;
+            mapped.insert(map_key);
+        }
+    }
+    Ok(())
+}
+
+pub fn bind_title_links(
+    connection: &Connection,
+    source_note_id: &str,
+    target_key: &str,
+    target_note_id: &str,
+    content: &str,
+) -> rusqlite::Result<usize> {
+    let normalized_key = normalize_title(target_key);
+    let mut bound = 0;
+    for link in parse_wiki_links(content) {
+        if link.target_key.as_deref() != Some(normalized_key.as_str()) {
+            continue;
+        }
+        connection.execute(
+            "INSERT INTO note_links (source_note_id, target_note_id, target_key, occurrence)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(source_note_id, target_key, occurrence)
+             DO UPDATE SET target_note_id = excluded.target_note_id",
+            params![
+                source_note_id,
+                target_note_id,
+                normalized_key,
+                link.occurrence
+            ],
+        )?;
+        bound += 1;
+    }
+    Ok(bound)
+}
+
+pub fn backfill_title_links(connection: &Connection) -> rusqlite::Result<()> {
+    resolve_unmapped_title_links(connection)
+}
 pub fn recent(connection: &Connection) -> rusqlite::Result<Vec<Note>> {
     let mut statement = connection.prepare(
         "SELECT n.id, n.folder_id, n.title, n.content, n.is_favorite, n.created_at, n.updated_at
@@ -193,7 +443,10 @@ pub fn delete(connection: &Connection, id: &str) -> rusqlite::Result<bool> {
 mod tests {
     use rusqlite::Connection;
 
-    use super::{backlinks, create, delete, recent, record_opened, update};
+    use super::{
+        backfill_title_links, backlinks, bind_title_links, create, delete, get, link_resolutions,
+        recent, record_opened, sync_title_links, update,
+    };
     use crate::models::attachment::Attachment;
     use crate::repositories::{attachment_repository, project_repository, tag_repository};
 
@@ -210,6 +463,9 @@ mod tests {
         connection
             .execute_batch(include_str!("../../migrations/003_recent_notes.sql"))
             .expect("apply recent notes schema");
+        connection
+            .execute_batch(include_str!("../../migrations/006_note_links.sql"))
+            .expect("apply note link schema");
     }
 
     fn test_connection() -> Connection {
@@ -258,13 +514,14 @@ mod tests {
     #[test]
     fn backlinks_find_stable_and_legacy_links_once_and_exclude_self() {
         let connection = test_connection();
-        create(&connection, "target", None, "Java", "").expect("create target");
+        let target_id = "2eb8ca5c-836a-4a56-b7db-88ca6a73313a";
+        create(&connection, target_id, None, "Java", "").expect("create target");
         create(
             &connection,
             "stable-source",
             None,
             "Spring Boot",
-            "[[note:target]] [[note:target]]",
+            "[[note:2eb8ca5c-836a-4a56-b7db-88ca6a73313a]] [[note:2eb8ca5c-836a-4a56-b7db-88ca6a73313a]]",
         )
         .expect("create stable source");
         create(
@@ -272,19 +529,12 @@ mod tests {
             "legacy-source",
             None,
             "POO",
-            "Referência: [[jAvA]]",
+            "ReferÃªncia: [[jAvA]]",
         )
         .expect("create legacy source");
-        create(
-            &connection,
-            "self-source",
-            None,
-            "Self",
-            "[[note:self-source]]",
-        )
-        .expect("create self source");
+        create(&connection, "self-source", None, "Self", "[[Self]]").expect("create self source");
 
-        let linked = backlinks(&connection, "target", "Java").expect("load backlinks");
+        let linked = backlinks(&connection, target_id, "Java").expect("load backlinks");
         assert_eq!(
             linked
                 .iter()
@@ -293,9 +543,9 @@ mod tests {
             vec!["legacy-source", "stable-source"]
         );
 
-        update(&connection, "target", None, "Renamed Java", "").expect("rename target");
+        update(&connection, target_id, None, "Renamed Java", "").expect("rename target");
         assert_eq!(
-            backlinks(&connection, "target", "Renamed Java")
+            backlinks(&connection, target_id, "Renamed Java")
                 .expect("load backlinks after rename")
                 .iter()
                 .map(|note| note.id.as_str())
@@ -326,32 +576,180 @@ mod tests {
     #[test]
     fn backlinks_follow_content_edits_and_disappear_when_source_is_deleted() {
         let connection = test_connection();
-        create(&connection, "target-a", None, "A", "").expect("create A");
-        create(&connection, "target-b", None, "B", "").expect("create B");
-        create(&connection, "source", None, "Source", "[[note:target-a]]").expect("create source");
+        let target_a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let target_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        create(&connection, target_a, None, "A", "").expect("create A");
+        create(&connection, target_b, None, "B", "").expect("create B");
+        create(
+            &connection,
+            "source",
+            None,
+            "Source",
+            "[[note:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]]",
+        )
+        .expect("create source");
 
         assert_eq!(
-            backlinks(&connection, "target-a", "A")
+            backlinks(&connection, target_a, "A")
                 .expect("load initial backlink")
                 .len(),
             1
         );
-        update(&connection, "source", None, "Source", "[[note:target-b]]")
-            .expect("change source content");
+        update(
+            &connection,
+            "source",
+            None,
+            "Source",
+            "[[note:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb]]",
+        )
+        .expect("change source content");
         assert!(
-            backlinks(&connection, "target-a", "A")
+            backlinks(&connection, target_a, "A")
                 .expect("load removed backlink")
                 .is_empty()
         );
         assert_eq!(
-            backlinks(&connection, "target-b", "B").expect("load added backlink")[0].id,
+            backlinks(&connection, target_b, "B").expect("load added backlink")[0].id,
             "source"
         );
         delete(&connection, "source").expect("delete source");
         assert!(
-            backlinks(&connection, "target-b", "B")
+            backlinks(&connection, target_b, "B")
                 .expect("load backlinks after source deletion")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn title_links_keep_uuid_identity_across_rename_and_do_not_retarget_after_delete() {
+        let connection = test_connection();
+        let target_id = "2eb8ca5c-836a-4a56-b7db-88ca6a73313a";
+        let replacement_id = "56fa1443-0e93-4b3d-92ee-f926eb074a90";
+        let source_content = "Referência [[ Coração SQL ]] e [[CORAÇÃO SQL]].";
+        create(&connection, target_id, None, "Coração SQL", "").expect("create target");
+        create(&connection, "source", None, "Source", source_content).expect("create source");
+        sync_title_links(&connection, "source", source_content).expect("resolve title links");
+
+        let resolutions = link_resolutions(&connection, "source").expect("load resolutions");
+        assert_eq!(resolutions.len(), 2);
+        assert!(
+            resolutions
+                .iter()
+                .all(|link| link.target_id.as_deref() == Some(target_id))
+        );
+        assert_eq!(
+            backlinks(&connection, target_id, "Coração SQL")
+                .expect("load backlinks")
+                .iter()
+                .map(|note| note.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["source"]
+        );
+
+        update(&connection, target_id, None, "Banco de Dados", "").expect("rename target");
+        assert_eq!(
+            backlinks(&connection, target_id, "Banco de Dados")
+                .expect("load backlinks after rename")[0]
+                .id,
+            "source"
+        );
+        assert_eq!(
+            get(&connection, "source")
+                .expect("load source")
+                .unwrap()
+                .content,
+            source_content
+        );
+
+        assert!(delete(&connection, target_id).expect("delete target"));
+        create(&connection, replacement_id, None, "Coração SQL", "").expect("create replacement");
+        backfill_title_links(&connection).expect("resolve only unmapped links");
+        assert!(
+            backlinks(&connection, replacement_id, "Coração SQL")
+                .expect("load replacement backlinks")
+                .is_empty()
+        );
+        assert!(
+            link_resolutions(&connection, "source")
+                .expect("load deleted target markers")
+                .iter()
+                .all(|link| link.target_id.is_none())
+        );
+    }
+
+    #[test]
+    fn duplicate_title_links_require_explicit_binding_and_deduplicate_backlinks() {
+        let connection = test_connection();
+        let first_id = "2eb8ca5c-836a-4a56-b7db-88ca6a73313a";
+        let second_id = "56fa1443-0e93-4b3d-92ee-f926eb074a90";
+        let content = "[[PostgreSQL]] and [[ PostgreSQL ]].";
+        create(&connection, first_id, None, "PostgreSQL", "").expect("create first duplicate");
+        create(&connection, second_id, None, "PostgreSQL", "").expect("create second duplicate");
+        create(&connection, "source", None, "Source", content).expect("create source");
+        sync_title_links(&connection, "source", content).expect("sync ambiguous title links");
+
+        assert!(
+            link_resolutions(&connection, "source")
+                .expect("load unresolved links")
+                .is_empty()
+        );
+        assert!(
+            backlinks(&connection, first_id, "PostgreSQL")
+                .expect("first backlinks")
+                .is_empty()
+        );
+        assert!(
+            backlinks(&connection, second_id, "PostgreSQL")
+                .expect("second backlinks")
+                .is_empty()
+        );
+
+        assert_eq!(
+            bind_title_links(&connection, "source", "PostgreSQL", second_id, content)
+                .expect("bind duplicate references"),
+            2
+        );
+        assert_eq!(
+            backlinks(&connection, first_id, "PostgreSQL")
+                .expect("first backlinks after binding")
+                .len(),
+            0
+        );
+        assert_eq!(
+            backlinks(&connection, second_id, "PostgreSQL")
+                .expect("second backlinks after binding")
+                .iter()
+                .map(|note| note.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["source"]
+        );
+    }
+
+    #[test]
+    fn migration_backfills_unique_legacy_title_links_for_rename_stability() {
+        let connection = test_connection();
+        let target_id = "2eb8ca5c-836a-4a56-b7db-88ca6a73313a";
+        create(&connection, target_id, None, "Coração SQL", "").expect("create target");
+        create(
+            &connection,
+            "legacy-source",
+            None,
+            "Legacy source",
+            "Referência: [[ coração sql ]].",
+        )
+        .expect("create legacy source");
+
+        backfill_title_links(&connection).expect("backfill legacy links");
+        assert_eq!(
+            link_resolutions(&connection, "legacy-source").expect("load backfilled link")[0]
+                .target_id
+                .as_deref(),
+            Some(target_id)
+        );
+        update(&connection, target_id, None, "Banco SQL", "").expect("rename target");
+        assert_eq!(
+            backlinks(&connection, target_id, "Banco SQL").expect("load backfilled backlink")[0].id,
+            "legacy-source"
         );
     }
 

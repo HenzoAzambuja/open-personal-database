@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { noteService } from "../services/noteService";
 import type { Note } from "../types/models";
 
@@ -6,7 +6,11 @@ export function useBacklinks(noteId: string | null, savedNotes: Note[], draftNot
   const [backlinks, setBacklinks] = useState<Note[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const previousNoteIdRef = useRef(noteId);
+  const refresh = useCallback(() => {
+    setRefreshVersion((current) => current + 1);
+  }, []);
 
   useEffect(() => {
     if (!noteId) {
@@ -37,7 +41,7 @@ export function useBacklinks(noteId: string | null, savedNotes: Note[], draftNot
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [noteId, savedNotes, draftNote]);
+  }, [noteId, refreshVersion, savedNotes, draftNote]);
 
-  return { backlinks, isLoading, error };
+  return { backlinks, isLoading, error, refresh };
 }

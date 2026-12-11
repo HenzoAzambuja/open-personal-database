@@ -327,6 +327,29 @@ function App() {
     }
   }, [notes.notes, selectNote]);
 
+  const resolveTitleNote = useCallback(async (
+    sourceId: string,
+    title: string,
+    targetId: string,
+  ) => {
+    await run(async () => {
+      await notes.saveCurrent();
+      await noteService.resolveTitleLink(sourceId, title, targetId);
+      await navigateToNoteById(targetId);
+    });
+  }, [navigateToNoteById, notes.saveCurrent, run]);
+
+  const createNoteFromReference = useCallback(async (sourceId: string, title: string) => {
+    await run(async () => {
+      setSettingsOpen(false);
+      const created = await notes.createNote(null, title);
+      await noteService.resolveTitleLink(sourceId, title, created.id);
+      backlinks.refresh();
+      await navigateToNoteById(created.id);
+      setCollection({ type: "all" });
+    });
+  }, [backlinks.refresh, navigateToNoteById, notes.createNote, run]);
+
   const error = actionError || notes.error || folders.error || projects.error || tags.error || search.error || collectionError;
 
   return (
@@ -445,6 +468,8 @@ function App() {
               }}
               onSelectBacklink={selectNote}
               onNavigateNote={navigateToNote}
+              onResolveNoteLink={resolveTitleNote}
+              onCreateNoteFromLink={createNoteFromReference}
               onAddProject={(projectId, noteId) => projects.addNote(projectId, noteId)}
               onRemoveProject={(projectId, noteId) => projects.removeNote(projectId, noteId)}
               onAddTag={(noteId, tagId) => tags.addToNote(noteId, tagId)}

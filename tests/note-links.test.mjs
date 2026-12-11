@@ -4,8 +4,10 @@ import {
   classifyPreviewHref,
   createStableNoteLink,
   dispatchPreviewLinkAction,
+  findNoteTitleMatches,
   insertNoteLinkAtRange,
   renderWikiLinkTarget,
+  renderWikiLinks,
   resolveNoteLinkTarget,
 } from "../src/lib/noteLinks.ts";
 
@@ -45,6 +47,52 @@ test("keeps legacy title links resolvable", () => {
     resolveNoteLinkTarget({ type: "title", value: "  OLD TITLE " }, [{ id: "legacy-id", title: "Old title" }])?.id,
     "legacy-id",
   );
+});
+
+test("renders title links as UUID destinations without changing source Markdown", () => {
+  const markdown = "Estudo [[  CoraçÃO SQL ]] e [[Python Avançado]].";
+  const notes = [
+    { id: originalId, title: "Coração SQL" },
+    { id: "56fa1443-0e93-4b3d-92ee-f926eb074a90", title: "Python Avançado" },
+  ];
+
+  const rendered = renderWikiLinks(markdown, notes);
+  assert.equal(markdown, "Estudo [[  CoraçÃO SQL ]] e [[Python Avançado]].");
+  assert.match(rendered, /#note-id\/2eb8ca5c-836a-4a56-b7db-88ca6a73313a/);
+  assert.match(rendered, /#note-id\/56fa1443-0e93-4b3d-92ee-f926eb074a90/);
+  assert.match(rendered, /\[Coração SQL\]/);
+  assert.doesNotMatch(rendered, /\[\[note:/);
+});
+
+test("marks missing, empty, and duplicate title references without selecting arbitrarily", () => {
+  const duplicateNotes = [
+    { id: originalId, title: "Árvore B" },
+    { id: "56fa1443-0e93-4b3d-92ee-f926eb074a90", title: "Árvore B" },
+  ];
+  const rendered = renderWikiLinks("[[Inexistente]] [[ ÁRVORE B ]] [[   ]]", duplicateNotes);
+
+  assert.match(rendered, /\[Inexistente\]\(#note\/Inexistente\)/);
+  assert.match(rendered, /\[ÁRVORE B\]\(#note\/%C3%81RVORE%20B\)/);
+  assert.match(rendered, /\[\s+\]\]/);
+  assert.equal(findNoteTitleMatches(" árvore b ", duplicateNotes).length, 2);
+  assert.equal(resolveNoteLinkTarget({ type: "title", value: "Árvore B" }, duplicateNotes), undefined);
+  assert.equal(findNoteTitleMatches("   ", duplicateNotes).length, 0);
+});
+
+test("keeps a title reference attached to its UUID after rename and leaves deleted targets unresolved", () => {
+  const source = "[[Original]]";
+  const renamed = [{ id: originalId, title: "Novo título" }];
+  const resolved = renderWikiLinks(source, renamed, [
+    { target_key: "original", occurrence: 0, target_id: originalId },
+  ]);
+  assert.equal(resolved, "[Novo título](#note-id/" + originalId + ")");
+  assert.equal(source, "[[Original]]");
+
+  const replacement = [{ id: "56fa1443-0e93-4b3d-92ee-f926eb074a90", title: "Original" }];
+  const deleted = renderWikiLinks(source, replacement, [
+    { target_key: "original", occurrence: 0, target_id: null },
+  ]);
+  assert.equal(deleted, "[Original](#note/Original)");
 });
 
 test("allows only valid HTTP and HTTPS external URLs", () => {

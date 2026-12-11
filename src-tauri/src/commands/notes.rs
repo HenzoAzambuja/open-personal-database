@@ -1,6 +1,10 @@
 use tauri::State;
 
-use crate::{database::AppDatabase, models::note::Note, services::note_service};
+use crate::{
+    database::AppDatabase,
+    models::{note::Note, note_link::NoteLinkResolution},
+    services::note_service,
+};
 
 #[tauri::command]
 pub fn list_notes(db: State<'_, AppDatabase>) -> Result<Vec<Note>, String> {
@@ -15,6 +19,24 @@ pub fn get_note(db: State<'_, AppDatabase>, id: String) -> Result<Note, String> 
 #[tauri::command]
 pub fn list_note_backlinks(db: State<'_, AppDatabase>, id: String) -> Result<Vec<Note>, String> {
     note_service::backlinks(&db, &id)
+}
+
+#[tauri::command]
+pub fn list_note_link_resolutions(
+    db: State<'_, AppDatabase>,
+    source_note_id: String,
+) -> Result<Vec<NoteLinkResolution>, String> {
+    note_service::link_resolutions(&db, &source_note_id)
+}
+
+#[tauri::command]
+pub fn resolve_note_title_link(
+    db: State<'_, AppDatabase>,
+    source_note_id: String,
+    target_title: String,
+    target_note_id: String,
+) -> Result<(), String> {
+    note_service::bind_title_link(&db, &source_note_id, &target_title, &target_note_id)
 }
 
 #[tauri::command]

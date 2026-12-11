@@ -7,8 +7,16 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
-import { insertNoteLinkAtRange } from "../../lib/noteLinks";
-import type { Attachment, Folder, Note, NoteLinkTarget, Project, Tag } from "../../types/models";
+import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks";
+import type {
+  Attachment,
+  Folder,
+  Note,
+  NoteLinkResolution,
+  NoteLinkTarget,
+  Project,
+  Tag,
+} from "../../types/models";
 import type { EditorPreferences, ResolvedTheme } from "../../types/preferences";
 import { BacklinksPanel } from "../layout/BacklinksPanel";
 import { EditorStats } from "./EditorStats";
@@ -36,6 +44,8 @@ interface EditorProps {
   onDeleteNote: () => void;
   onSelectBacklink: (id: string) => void;
   onNavigateNote: (target: NoteLinkTarget) => void;
+  onResolveNoteLink: (sourceId: string, title: string, targetId: string) => Promise<void>;
+  onCreateNoteFromLink: (sourceId: string, title: string) => Promise<void>;
   onAddProject: (projectId: string, noteId: string) => Promise<void>;
   onRemoveProject: (projectId: string, noteId: string) => Promise<void>;
   onAddTag: (noteId: string, tagId: string) => Promise<void>;
@@ -57,6 +67,9 @@ export function Editor(props: EditorProps) {
   const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
   const [viewerAttachment, setViewerAttachment] = useState<Attachment | null>(null);
   const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
+  const [pendingNoteLinkTitle, setPendingNoteLinkTitle] = useState<string | null>(null);
+  const [linkResolutions, setLinkResolutions] = useState<NoteLinkResolution[]>([]);
+  const [isResolvingNoteLink, setIsResolvingNoteLink] = useState(false);
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -64,12 +77,21 @@ export function Editor(props: EditorProps) {
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
   const currentNoteIdRef = useRef(note?.id);
+  const linkResolutionNoteIdRef = useRef<string | null>(null);
   const attachmentUploadQueueRef = useRef<Promise<void>>(Promise.resolve());
   currentNoteIdRef.current = note?.id;
   const availableNotes = props.notes.filter((item) => item.id !== note?.id);
   const notePickerResults = availableNotes.filter((item) =>
     item.title.toLocaleLowerCase().includes(notePickerQuery.trim().toLocaleLowerCase()),
   );
+  const pendingNoteLinkCandidates = pendingNoteLinkTitle
+    ? findNoteTitleMatches(pendingNoteLinkTitle, props.notes)
+    : [];
+  const describeNoteLinkCandidate = (candidate: Note) => {
+    const folderName = props.folders.find((folder) => folder.id === candidate.folder_id)?.name ?? "Sem pasta";
+    const excerpt = candidate.content.replace(/\s+/g, " ").trim().slice(0, 96);
+    return [folderName, candidate.updated_at, excerpt].filter(Boolean).join(" · ");
+  };
   const headings = useMemo(
     () => (note?.content.match(/^#{1,6}\s+.+$/gm) ?? []).map((heading) => heading.replace(/^#{1,6}\s+/, "").trim()),
     [note?.content],
@@ -86,6 +108,30 @@ export function Editor(props: EditorProps) {
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [note?.id, props.preferences.defaultViewMode, props.preferences.focusBehavior]);
+
+  useEffect(() => {
+    if (!note) {
+      linkResolutionNoteIdRef.current = null;
+      setLinkResolutions([]);
+      return;
+    }
+    if (linkResolutionNoteIdRef.current !== note.id) {
+      linkResolutionNoteIdRef.current = note.id;
+      setLinkResolutions([]);
+    }
+    let active = true;
+    const timeout = window.setTimeout(() => {
+      void noteService.linkResolutions(note.id).then((result) => {
+        if (active) setLinkResolutions(result);
+      }).catch((reason: unknown) => {
+        if (active) setEditorError("Falha ao carregar resoluções de links: " + String(reason));
+      });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [note?.id, note?.content]);
 
   useEffect(() => {
     if (!note) {
@@ -155,6 +201,11 @@ export function Editor(props: EditorProps) {
     requestAnimationFrame(() => notePickerInputRef.current?.focus());
   };
 
+  const closeNotePicker = () => {
+    setIsNotePickerOpen(false);
+    setPendingNoteLinkTitle(null);
+  };
+
   const insertNoteLink = (target: Note) => {
     if (!note) return;
     const selection = noteLinkSelectionRef.current ?? {
@@ -172,6 +223,44 @@ export function Editor(props: EditorProps) {
       textarea.focus();
       textarea.setSelectionRange(insertion.cursor, insertion.cursor);
     });
+  };
+
+  const navigateFromPreview = (target: NoteLinkTarget) => {
+    if (target.type === "id") {
+      props.onNavigateNote(target);
+      return;
+    }
+    setPendingNoteLinkTitle(target.value);
+    setNotePickerQuery("");
+    setIsNotePickerOpen(true);
+  };
+
+  const selectPendingNoteLink = async (targetId: string) => {
+    if (!note || !pendingNoteLinkTitle || isResolvingNoteLink) return;
+    setIsResolvingNoteLink(true);
+    try {
+      await props.onResolveNoteLink(note.id, pendingNoteLinkTitle, targetId);
+      setIsNotePickerOpen(false);
+      setPendingNoteLinkTitle(null);
+    } catch (reason) {
+      setEditorError("Falha ao resolver link da nota: " + String(reason));
+    } finally {
+      setIsResolvingNoteLink(false);
+    }
+  };
+
+  const createNoteFromPendingLink = async () => {
+    if (!note || !pendingNoteLinkTitle || isResolvingNoteLink) return;
+    setIsResolvingNoteLink(true);
+    try {
+      await props.onCreateNoteFromLink(note.id, pendingNoteLinkTitle);
+      setIsNotePickerOpen(false);
+      setPendingNoteLinkTitle(null);
+    } catch (reason) {
+      setEditorError("Falha ao criar nota pela referência: " + String(reason));
+    } finally {
+      setIsResolvingNoteLink(false);
+    }
   };
 
   const navigateToHeading = (index: number) => {
@@ -394,7 +483,10 @@ export function Editor(props: EditorProps) {
             <MarkdownPreview
               content={note.content}
               notes={props.notes}
-              onNavigateNote={props.onNavigateNote}
+              linkResolutions={
+                linkResolutionNoteIdRef.current === note.id ? linkResolutions : []
+              }
+              onNavigateNote={navigateFromPreview}
               onOpenAttachment={(id) => {
                 const attachment = attachments.find((item) => item.id === id);
                 if (attachment) setViewerAttachment(attachment);
@@ -430,35 +522,75 @@ export function Editor(props: EditorProps) {
         <span>{props.isSaving ? "Salvando..." : props.isDirty ? "Salvamento automático pendente" : "Atualizado"}</span>
       </footer>
       {isNotePickerOpen && (
-        <div className="note-link-backdrop" onClick={() => setIsNotePickerOpen(false)}>
+        <div className="note-link-backdrop" onClick={closeNotePicker}>
           <section
             className="note-link-dialog"
             role="dialog"
             aria-modal="true"
             aria-labelledby="note-link-dialog-title"
             onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") closeNotePicker();
+            }}
           >
             <div className="note-link-dialog-heading">
               <div>
-                <h3 id="note-link-dialog-title">Ligar a outra nota</h3>
-                <p>Escolha uma nota; a ligação usa o ID e sobrevive a renomeações.</p>
+                <h3 id="note-link-dialog-title">
+                  {pendingNoteLinkTitle ? "Resolver referência" : "Ligar a outra nota"}
+                </h3>
+                <p>
+                  {pendingNoteLinkTitle
+                    ? "Escolha o destino de “" + pendingNoteLinkTitle + "” ou crie uma nota com esse título."
+                    : "Escolha uma nota; a ligação usa o ID e sobrevive a renomeações."}
+                </p>
               </div>
-              <button className="icon-button" aria-label="Fechar" onClick={() => setIsNotePickerOpen(false)}><X size={16} /></button>
+              <button className="icon-button" aria-label="Fechar" onClick={closeNotePicker}><X size={16} /></button>
             </div>
-            <input
-              ref={notePickerInputRef}
-              className="note-link-search"
-              type="search"
-              placeholder="Pesquisar notas..."
-              value={notePickerQuery}
-              onChange={(event) => setNotePickerQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setIsNotePickerOpen(false);
-              }}
-              aria-label="Pesquisar notas para ligar"
-            />
+            {!pendingNoteLinkTitle && (
+              <input
+                ref={notePickerInputRef}
+                className="note-link-search"
+                type="search"
+                placeholder="Pesquisar notas..."
+                value={notePickerQuery}
+                onChange={(event) => setNotePickerQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") closeNotePicker();
+                }}
+                aria-label="Pesquisar notas para ligar"
+              />
+            )}
             <div className="note-link-results">
-              {!availableNotes.length ? (
+              {pendingNoteLinkTitle ? (
+                pendingNoteLinkCandidates.length ? (
+                  pendingNoteLinkCandidates.map((item) => (
+                    <button
+                      className="note-link-candidate"
+                      key={item.id}
+                      disabled={isResolvingNoteLink}
+                      onClick={() => void selectPendingNoteLink(item.id)}
+                    >
+                      <FileText size={15} />
+                      <span>
+                        <strong>{item.title || "Sem título"}</strong>
+                        <small>{describeNoteLinkCandidate(item)}</small>
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <>
+                    <p className="note-link-empty">Nenhuma nota corresponde exatamente a essa referência.</p>
+                    <button
+                      className="note-link-create"
+                      disabled={isResolvingNoteLink}
+                      onClick={() => void createNoteFromPendingLink()}
+                    >
+                      <FilePlus2 size={15} />
+                      <span>Criar nota “{pendingNoteLinkTitle}”</span>
+                    </button>
+                  </>
+                )
+              ) : !availableNotes.length ? (
                 <p className="note-link-empty">Não há outras notas disponíveis. Crie outra nota primeiro.</p>
               ) : !notePickerResults.length ? (
                 <p className="note-link-empty">Nenhuma nota corresponde à pesquisa.</p>

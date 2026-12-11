@@ -6,19 +6,27 @@ import { attachmentService } from "../../services/attachmentService";
 import {
   classifyPreviewHref,
   dispatchPreviewLinkAction,
-  renderWikiLinkTarget,
+  renderWikiLinks,
 } from "../../lib/noteLinks";
-import type { Note, NoteLinkTarget } from "../../types/models";
+import type { Note, NoteLinkResolution, NoteLinkTarget } from "../../types/models";
 
 interface MarkdownPreviewProps {
   content: string;
   notes: Note[];
+  linkResolutions: NoteLinkResolution[];
   onNavigateNote: (target: NoteLinkTarget) => void;
   onOpenAttachment: (id: string) => void;
   onError: (message: string) => void;
 }
 
-export function MarkdownPreview({ content, notes, onNavigateNote, onOpenAttachment, onError }: MarkdownPreviewProps) {
+export function MarkdownPreview({
+  content,
+  notes,
+  linkResolutions,
+  onNavigateNote,
+  onOpenAttachment,
+  onError,
+}: MarkdownPreviewProps) {
   useEffect(() => {
     let active = true;
     const createdUrls: string[] = [];
@@ -50,13 +58,11 @@ export function MarkdownPreview({ content, notes, onNavigateNote, onOpenAttachme
   }, [content]);
 
   const html = useMemo(() => {
-    let markdown = content.replace(/\[\[([^\]]+)\]\]/g, (_match, target: string) =>
-      renderWikiLinkTarget(target, notes),
-    );
+    let markdown = renderWikiLinks(content, notes, linkResolutions);
     markdown = markdown.replace(/!\[([^\]]*)\]\(attachment:([0-9a-f-]+)\)/gi, "![$1](#attachment-preview/$2)");
     markdown = markdown.replace(/\]\(attachment:([0-9a-f-]+)\)/gi, "](#attachment/$1)");
     return DOMPurify.sanitize(marked.parse(markdown, { async: false }));
-  }, [content, notes]);
+  }, [content, linkResolutions, notes]);
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target;

@@ -8,7 +8,7 @@ export interface Note {
   updated_at: string;
 }
 
-export type { NoteLinkTarget } from "../lib/noteLinks";
+export type { NoteLinkResolution, NoteLinkTarget } from "../lib/noteLinks";
 
 export interface Folder {
   id: string;

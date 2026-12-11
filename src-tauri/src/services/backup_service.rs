@@ -15,7 +15,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::database::AppDatabase;
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
-const CURRENT_SCHEMA_VERSION: i32 = 5;
+const CURRENT_SCHEMA_VERSION: i32 = 6;
 const MIN_SUPPORTED_SCHEMA_VERSION: i32 = 2;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -848,6 +848,7 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "attachments",
         "recent_notes",
         "tasks",
+        "note_links",
         "search_index",
         "search_index_content",
         "search_index_data",
@@ -869,6 +870,7 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "idx_tasks_project",
         "idx_tasks_status_due",
         "idx_tasks_updated",
+        "idx_note_links_target_source",
     ]
     .into_iter()
     .collect();

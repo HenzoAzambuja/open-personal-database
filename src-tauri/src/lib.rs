@@ -30,6 +30,8 @@ pub fn run() {
             commands::notes::list_notes,
             commands::notes::get_note,
             commands::notes::list_note_backlinks,
+            commands::notes::list_note_link_resolutions,
+            commands::notes::resolve_note_title_link,
             commands::notes::list_recent_notes,
             commands::notes::create_note,
             commands::notes::update_note,

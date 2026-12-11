@@ -1,6 +1,6 @@
 use crate::{
     database::AppDatabase,
-    models::note::Note,
+    models::{note::Note, note_link::NoteLinkResolution},
     repositories::{attachment_repository, folder_repository, note_repository},
     services::attachment_service,
 };
@@ -42,6 +42,58 @@ pub fn backlinks(db: &AppDatabase, target_id: &str) -> Result<Vec<Note>, String>
         .ok_or_else(|| "A nota de destino não existe.".to_string())?;
     note_repository::backlinks(&connection, &target.id, &target.title)
         .map_err(|error| format!("Falha ao localizar backlinks: {error}"))
+}
+
+pub fn link_resolutions(
+    db: &AppDatabase,
+    source_note_id: &str,
+) -> Result<Vec<NoteLinkResolution>, String> {
+    let connection = db.connection.lock().map_err(|error| error.to_string())?;
+    if note_repository::get(&connection, source_note_id)
+        .map_err(|error| format!("Falha ao validar a nota de origem: {error}"))?
+        .is_none()
+    {
+        return Err("A nota de origem não existe.".to_string());
+    }
+    note_repository::link_resolutions(&connection, source_note_id)
+        .map_err(|error| format!("Falha ao carregar referências da nota: {error}"))
+}
+
+pub fn bind_title_link(
+    db: &AppDatabase,
+    source_note_id: &str,
+    target_title: &str,
+    target_note_id: &str,
+) -> Result<(), String> {
+    let target_title = required_text(target_title, "O título da referência")?;
+    let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let source = note_repository::get(&transaction, source_note_id)
+        .map_err(|error| format!("Falha ao validar a nota de origem: {error}"))?
+        .ok_or_else(|| "A nota de origem não existe.".to_string())?;
+    let target = note_repository::get(&transaction, target_note_id)
+        .map_err(|error| format!("Falha ao validar a nota de destino: {error}"))?
+        .ok_or_else(|| "A nota de destino não existe.".to_string())?;
+    if target.title.trim().to_lowercase() != target_title.trim().to_lowercase() {
+        return Err("A nota selecionada não corresponde ao título da referência.".to_string());
+    }
+    let bound = note_repository::bind_title_links(
+        &transaction,
+        source_note_id,
+        &target_title,
+        target_note_id,
+        &source.content,
+    )
+    .map_err(|error| format!("Falha ao vincular referência à nota: {error}"))?;
+    if bound == 0 {
+        return Err("A referência não existe mais no conteúdo da nota.".to_string());
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("Falha ao confirmar o vínculo da referência: {error}"))?;
+    Ok(())
 }
 
 pub fn recent(db: &AppDatabase) -> Result<Vec<Note>, String> {
@@ -110,6 +162,10 @@ pub fn create(
     let id = Uuid::new_v4().to_string();
     note_repository::create(&transaction, &id, folder_id, &title, content)
         .map_err(|error| format!("Falha ao criar nota: {error}"))?;
+    note_repository::sync_title_links(&transaction, &id, content)
+        .map_err(|error| format!("Falha ao resolver referências da nota criada: {error}"))?;
+    note_repository::resolve_unmapped_title_links(&transaction)
+        .map_err(|error| format!("Falha ao atualizar referências por título: {error}"))?;
     note_repository::record_opened(&transaction, &id)
         .map_err(|error| format!("Falha ao registrar nota recente: {error}"))?;
     let note = note_repository::get(&transaction, &id)
@@ -129,22 +185,38 @@ pub fn update(
     folder_id: Option<&str>,
 ) -> Result<Note, String> {
     let title = required_text(title, "O título")?;
-    let connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let previous = note_repository::get(&transaction, id)
+        .map_err(|error| format!("Falha ao validar nota antes de salvar: {error}"))?
+        .ok_or_else(|| "A nota solicitada não existe.".to_string())?;
     if let Some(folder_id) = folder_id {
-        if !folder_repository::exists(&connection, folder_id)
+        if !folder_repository::exists(&transaction, folder_id)
             .map_err(|error| format!("Falha ao validar a pasta: {error}"))?
         {
             return Err("A pasta selecionada não existe.".to_string());
         }
     }
-    if !note_repository::update(&connection, id, folder_id, &title, content)
+    if !note_repository::update(&transaction, id, folder_id, &title, content)
         .map_err(|error| format!("Falha ao salvar nota: {error}"))?
     {
         return Err("A nota solicitada não existe.".to_string());
     }
-    note_repository::get(&connection, id)
+    note_repository::sync_title_links(&transaction, id, content)
+        .map_err(|error| format!("Falha ao sincronizar referências da nota: {error}"))?;
+    if previous.title != title {
+        note_repository::resolve_unmapped_title_links(&transaction)
+            .map_err(|error| format!("Falha ao atualizar referências por título: {error}"))?;
+    }
+    let note = note_repository::get(&transaction, id)
         .map_err(|error| format!("Falha ao carregar nota salva: {error}"))?
-        .ok_or_else(|| "A nota foi salva, mas não pôde ser carregada.".to_string())
+        .ok_or_else(|| "A nota foi salva, mas não pôde ser carregada.".to_string())?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Falha ao confirmar o salvamento da nota: {error}"))?;
+    Ok(note)
 }
 
 pub fn set_favorite(db: &AppDatabase, id: &str, favorite: bool) -> Result<(), String> {
@@ -166,12 +238,20 @@ pub fn delete(db: &AppDatabase, id: &str) -> Result<(), String> {
     for attachment in attachments {
         attachment_service::delete(db, &attachment.id)?;
     }
-    let connection = db.connection.lock().map_err(|error| error.to_string())?;
-    if !note_repository::delete(&connection, id)
+    let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    if !note_repository::delete(&transaction, id)
         .map_err(|error| format!("Falha ao excluir nota: {error}"))?
     {
         return Err("A nota solicitada não existe.".to_string());
     }
+    note_repository::resolve_unmapped_title_links(&transaction)
+        .map_err(|error| format!("Falha ao atualizar referências após exclusão: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Falha ao confirmar a exclusão da nota: {error}"))?;
     Ok(())
 }
 
@@ -181,7 +261,7 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use super::get;
+    use super::{backlinks, create, delete, get, link_resolutions, update};
     use crate::{database::AppDatabase, repositories::note_repository};
 
     #[test]
@@ -211,6 +291,60 @@ mod tests {
         assert_eq!(
             note_repository::recent(&connection).expect("load recent notes")[0].id,
             "opened-note"
+        );
+    }
+
+    #[test]
+    fn creating_a_title_target_assigns_uuid_and_preserves_the_reference_after_rename() {
+        let mut connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("enable foreign keys");
+        AppDatabase::run_migrations(&mut connection).expect("run migrations");
+        let database = AppDatabase {
+            connection: Mutex::new(connection),
+            path: std::path::PathBuf::new(),
+        };
+
+        let source =
+            create(&database, "Source", "[[Python Avançado]]", None).expect("create source note");
+        let target = create(&database, "Python Avançado", "", None).expect("create target note");
+        assert!(uuid::Uuid::parse_str(&target.id).is_ok());
+        assert_eq!(
+            link_resolutions(&database, &source.id).expect("load source links")[0]
+                .target_id
+                .as_deref(),
+            Some(target.id.as_str())
+        );
+        assert_eq!(
+            backlinks(&database, &target.id).expect("load target backlinks")[0].id,
+            source.id
+        );
+
+        update(&database, &target.id, "Python para Sistemas", "", None)
+            .expect("rename target note");
+        assert_eq!(
+            get(&database, &source.id).expect("reload source").content,
+            "[[Python Avançado]]"
+        );
+        assert_eq!(
+            backlinks(&database, &target.id).expect("load backlinks after rename")[0].id,
+            source.id
+        );
+
+        delete(&database, &target.id).expect("delete target note");
+        let replacement =
+            create(&database, "Python Avançado", "", None).expect("create same-title replacement");
+        assert!(
+            backlinks(&database, &replacement.id)
+                .expect("load replacement backlinks")
+                .is_empty()
+        );
+        assert!(
+            link_resolutions(&database, &source.id)
+                .expect("load unresolved link")
+                .iter()
+                .all(|link| link.target_id.is_none())
         );
     }
 }

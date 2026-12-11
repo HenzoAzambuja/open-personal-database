@@ -1,6 +1,7 @@
 pub mod attachment;
 pub mod folder;
 pub mod note;
+pub mod note_link;
 pub mod project;
 pub mod search;
 pub mod storage;

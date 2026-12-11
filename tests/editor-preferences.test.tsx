@@ -19,6 +19,7 @@ vi.mock("../src/services/attachmentService", () => ({
 
 vi.mock("../src/services/noteService", () => ({
   noteService: {
+    linkResolutions: vi.fn().mockResolvedValue([]),
     projectIds: vi.fn().mockResolvedValue([]),
     tagIds: vi.fn().mockResolvedValue([]),
   },
@@ -61,6 +62,8 @@ function renderEditor(preferences: EditorPreferences) {
       onDeleteNote={vi.fn()}
       onSelectBacklink={vi.fn()}
       onNavigateNote={vi.fn()}
+      onResolveNoteLink={vi.fn().mockResolvedValue(undefined)}
+      onCreateNoteFromLink={vi.fn().mockResolvedValue(undefined)}
       onAddProject={vi.fn().mockResolvedValue(undefined)}
       onRemoveProject={vi.fn().mockResolvedValue(undefined)}
       onAddTag={vi.fn().mockResolvedValue(undefined)}
@@ -113,6 +116,8 @@ describe("editor preferences", () => {
         onDeleteNote={vi.fn()}
         onSelectBacklink={vi.fn()}
         onNavigateNote={vi.fn()}
+        onResolveNoteLink={vi.fn().mockResolvedValue(undefined)}
+        onCreateNoteFromLink={vi.fn().mockResolvedValue(undefined)}
         onAddProject={vi.fn().mockResolvedValue(undefined)}
         onRemoveProject={vi.fn().mockResolvedValue(undefined)}
         onAddTag={vi.fn().mockResolvedValue(undefined)}

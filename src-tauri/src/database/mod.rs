@@ -84,6 +84,15 @@ impl AppDatabase {
             transaction.commit()?;
         }
 
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 6 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../../migrations/006_note_links.sql"))?;
+            crate::repositories::note_repository::backfill_title_links(&transaction)?;
+            transaction.pragma_update(None, "user_version", 6)?;
+            transaction.commit()?;
+        }
+
         Ok(())
     }
 }

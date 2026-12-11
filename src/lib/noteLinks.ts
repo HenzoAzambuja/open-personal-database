@@ -7,6 +7,12 @@ export interface LinkableNote {
   title: string;
 }
 
+export interface NoteLinkResolution {
+  target_key: string;
+  occurrence: number;
+  target_id: string | null;
+}
+
 export type PreviewLinkAction =
   | { type: "note-id"; id: string }
   | { type: "note-title"; title: string }
@@ -52,6 +58,19 @@ export function insertNoteLinkAtRange(
   };
 }
 
+export function normalizeNoteTitle(title: string): string {
+  return title.trim().toLowerCase();
+}
+
+export function findNoteTitleMatches<T extends LinkableNote>(
+  title: string,
+  notes: readonly T[],
+): T[] {
+  const normalizedTitle = normalizeNoteTitle(title);
+  if (!normalizedTitle) return [];
+  return notes.filter((note) => normalizeNoteTitle(note.title) === normalizedTitle);
+}
+
 export function renderWikiLinkTarget(target: string, notes: readonly LinkableNote[]): string {
   const stableLink = /^note:([0-9a-f-]{36})$/i.exec(target.trim());
   if (stableLink && uuidPattern.test(stableLink[1])) {
@@ -62,6 +81,61 @@ export function renderWikiLinkTarget(target: string, notes: readonly LinkableNot
   }
   const title = target.trim();
   return `[${escapeMarkdownLabel(title)}](#note/${encodeURIComponent(title)})`;
+}
+
+export function renderResolvedWikiLinkTarget(
+  target: string,
+  notes: readonly LinkableNote[],
+  resolvedTargetId?: string | null,
+): string {
+  const stableLink = /^note:([0-9a-f-]{36})$/i.exec(target.trim());
+  if (stableLink && uuidPattern.test(stableLink[1])) {
+    return renderWikiLinkTarget(target, notes);
+  }
+  const title = target.trim();
+  if (!title) return target;
+  const matches = findNoteTitleMatches(title, notes);
+  const linkedNote = resolvedTargetId
+    ? notes.find((item) => item.id === resolvedTargetId)
+    : resolvedTargetId === undefined && matches.length === 1
+      ? matches[0]
+      : undefined;
+  if (linkedNote) {
+    return "[" + escapeMarkdownLabel(linkedNote.title) + "](#note-id/" + encodeURIComponent(linkedNote.id) + ")";
+  }
+  return "[" + escapeMarkdownLabel(title) + "](#note/" + encodeURIComponent(title) + ")";
+}
+
+export function renderWikiLinks(
+  content: string,
+  notes: readonly LinkableNote[],
+  resolutions: readonly NoteLinkResolution[] = [],
+): string {
+  const counts = new Map<string, number>();
+  const resolvedTargets = new Map<string, string | null>(
+    resolutions.map(({ target_key, occurrence, target_id }) => [
+      normalizeNoteTitle(target_key) + "\u0000" + occurrence,
+      target_id,
+    ]),
+  );
+
+  return content.replace(/\[\[([^\]]*)\]\]/g, (match, rawTarget: string) => {
+    const target = rawTarget.trim();
+    if (!target) return match;
+    const stableLink = /^note:([0-9a-f-]{36})$/i.exec(target);
+    if (stableLink && uuidPattern.test(stableLink[1])) {
+      return renderResolvedWikiLinkTarget(target, notes);
+    }
+    const key = normalizeNoteTitle(target);
+    const occurrence = counts.get(key) ?? 0;
+    counts.set(key, occurrence + 1);
+    const resolutionKey = key + "\u0000" + occurrence;
+    return renderResolvedWikiLinkTarget(
+      target,
+      notes,
+      resolvedTargets.has(resolutionKey) ? resolvedTargets.get(resolutionKey) : undefined,
+    );
+  });
 }
 
 export function classifyPreviewHref(href: string | null): PreviewLinkAction {
@@ -156,6 +230,6 @@ export function resolveNoteLinkTarget<T extends LinkableNote>(
   if (target.type === "id") {
     return notes.find((note) => note.id === target.value);
   }
-  const title = target.value.trim().toLocaleLowerCase();
-  return notes.find((note) => note.title.trim().toLocaleLowerCase() === title);
+  const matches = findNoteTitleMatches(target.value, notes);
+  return matches.length === 1 ? matches[0] : undefined;
 }

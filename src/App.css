@@ -912,6 +912,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .markdown-preview h3 { font-size: 1.2em; }
 .markdown-preview p { margin: .7em 0; }
 .markdown-preview a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 3px; }
+.markdown-preview a[href^="#note/"] { text-decoration-style: dashed; }
 .markdown-preview blockquote { margin: 1em 0; padding: 2px 13px; border-left: 3px solid var(--ui-border-8565c4); color: var(--ui-foreground-a9a5b3); background: var(--ui-surface-1c1a21); }
 .markdown-preview pre { overflow-x: auto; padding: 13px; border: 1px solid var(--ui-border-2d2e36); border-radius: 7px; background: var(--ui-surface-0e0f12); font-size: 11px; }
 .markdown-preview code { border-radius: 4px; padding: 2px 4px; color: var(--ui-foreground-d6c2ff); background: var(--ui-surface-25222c); font-family: "Cascadia Code", Consolas, monospace; }
@@ -991,6 +992,11 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .note-link-results > button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 35px; padding: 0 9px; border: 0; border-radius: 6px; color: var(--ui-foreground-d3d0db); background: transparent; text-align: left; font-size: 11px; }
 .note-link-results > button:hover { color: var(--ui-foreground-eee8ff); background: var(--ui-surface-302a3c); }
 .note-link-results > button svg { flex: 0 0 auto; color: var(--ui-foreground-aa91d7); }
+.note-link-results > button.note-link-candidate { align-items: flex-start; }
+.note-link-candidate > span { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.note-link-candidate strong { overflow: hidden; color: var(--ui-foreground-d3d0db); font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.note-link-candidate small { overflow: hidden; color: var(--ui-foreground-858691); font-size: 9px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.note-link-results > button.note-link-create { color: var(--ui-foreground-e2d7ff); background: var(--ui-surface-292431); }
 .note-link-empty { padding: 13px 8px; color: var(--ui-foreground-858691); text-align: center; font-size: 11px; }
 
 .recent-notes-section { max-height: var(--recent-list-max-height); flex: 0 0 auto; padding-top: 7px; overflow-y: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--color-border); }

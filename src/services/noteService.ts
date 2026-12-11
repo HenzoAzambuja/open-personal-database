@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Note } from "../types/models";
+import type { Note, NoteLinkResolution } from "../types/models";
 
 export const noteService = {
   list: () => invoke<Note[]>("list_notes"),
   get: (id: string) => invoke<Note>("get_note", { id }),
   backlinks: (id: string) => invoke<Note[]>("list_note_backlinks", { id }),
+  linkResolutions: (sourceNoteId: string) =>
+    invoke<NoteLinkResolution[]>("list_note_link_resolutions", { sourceNoteId }),
+  resolveTitleLink: (sourceNoteId: string, targetTitle: string, targetNoteId: string) =>
+    invoke<void>("resolve_note_title_link", { sourceNoteId, targetTitle, targetNoteId }),
   recent: () => invoke<Note[]>("list_recent_notes"),
   create: (title: string, content: string, folderId: string | null) =>
     invoke<Note>("create_note", { title, content, folderId }),
