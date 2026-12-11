@@ -114,8 +114,8 @@ export function BackupSettings({ onPrepareOperation, onRestored }: BackupSetting
   };
 
   return (
-    <section className="settings-page" aria-labelledby="backup-settings-title">
-      <div className="settings-heading">
+    <section className="settings-backup" aria-labelledby="backup-settings-title">
+      <div className="settings-section-heading">
         <span className="eyebrow">CONFIGURAÇÕES</span>
         <h2 id="backup-settings-title">Backup</h2>
         <p>Exporte seus dados locais ou valide um arquivo antes de restaurá-lo.</p>

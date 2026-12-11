@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, Database, Search, Save, CircleCheck, LoaderCircle, Settings, SlidersHorizontal, Star } from "lucide-react";
 import type { Folder, Project, SearchFilters, SearchResult, Tag } from "../../types/models";
+import type { RefObject, KeyboardEvent as ReactKeyboardEvent } from "react";
 
 interface HeaderProps {
   query: string;
@@ -22,6 +23,7 @@ interface HeaderProps {
   onLoadMore: () => void;
   onSelectResult: (result: SearchResult) => void;
   onSave: () => void;
+  searchInputRef: RefObject<HTMLInputElement | null>;
   onGoBack: () => void;
   onGoForward: () => void;
   onToggleSettings: () => void;
@@ -52,7 +54,7 @@ export function Header(props: HeaderProps) {
     onQueryChange, onFiltersChange, onLoadMore, onSelectResult, onSave,
     onGoBack, onGoForward, onToggleSettings,
   } = props;
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = props.searchInputRef;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const groupedResults = useMemo(() => {
     const groups = new Map<SearchResult["entityType"], SearchResult[]>();
@@ -64,20 +66,12 @@ export function Header(props: HeaderProps) {
     return [...groups.entries()];
   }, [results]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        inputRef.current?.focus();
-      }
+  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
       if (event.key === "Escape" && document.activeElement === inputRef.current) {
         onQueryChange("");
         inputRef.current?.blur();
       }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onQueryChange]);
+  };
 
   const update = <K extends keyof SearchFilters>(key: K, value: SearchFilters[K]) =>
     onFiltersChange({ ...filters, [key]: value });
@@ -97,7 +91,7 @@ export function Header(props: HeaderProps) {
       </div>
       <div className="search-wrap">
         <Search size={16} aria-hidden="true" />
-        <input ref={inputRef} aria-label="Pesquisar todo o conteúdo" placeholder="Pesquisar notas, projetos, tarefas... (Ctrl+K)" value={query} onChange={(event) => onQueryChange(event.target.value)} />
+        <input ref={inputRef} onKeyDown={handleSearchKeyDown} aria-label="Pesquisar todo o conteúdo" placeholder="Pesquisar notas, projetos, tarefas... (Ctrl+K)" value={query} onChange={(event) => onQueryChange(event.target.value)} />
         <button className="search-filter-toggle" aria-label="Filtros avançados" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}><SlidersHorizontal size={15} /></button>
         {isSearching && <LoaderCircle size={15} className="spin" />}
         {filtersOpen && (

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import {
   Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
 } from "lucide-react";
@@ -8,6 +9,7 @@ import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
 import { insertNoteLinkAtRange } from "../../lib/noteLinks";
 import type { Attachment, Folder, Note, NoteLinkTarget, Project, Tag } from "../../types/models";
+import type { EditorPreferences, ResolvedTheme } from "../../types/preferences";
 import { BacklinksPanel } from "../layout/BacklinksPanel";
 import { EditorStats } from "./EditorStats";
 import { EditorToolbar } from "./EditorToolbar";
@@ -21,6 +23,8 @@ interface EditorProps {
   folders: Folder[];
   projects: Project[];
   tags: Tag[];
+  preferences: EditorPreferences;
+  globalTheme: ResolvedTheme;
   isDirty: boolean;
   isSaving: boolean;
   backlinks: Note[];
@@ -55,6 +59,7 @@ export function Editor(props: EditorProps) {
   const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
@@ -71,11 +76,16 @@ export function Editor(props: EditorProps) {
   );
 
   useEffect(() => {
-    setMode("edit");
+    setMode(props.preferences.defaultViewMode);
     setEditorError(null);
     setAttachmentStatus(null);
     setViewerAttachment(null);
-  }, [note?.id]);
+    if (props.preferences.focusBehavior === "title") {
+      requestAnimationFrame(() => titleInputRef.current?.focus());
+    } else if (props.preferences.focusBehavior === "content" && props.preferences.defaultViewMode !== "preview") {
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [note?.id, props.preferences.defaultViewMode, props.preferences.focusBehavior]);
 
   useEffect(() => {
     if (!note) {
@@ -289,13 +299,21 @@ export function Editor(props: EditorProps) {
     );
   }
 
+  const editorTheme = props.preferences.theme === "auto" ? props.globalTheme : props.preferences.theme;
+  const editorStyle = {
+    "--editor-font-size": `${props.preferences.fontSize}px`,
+    "--editor-line-height": props.preferences.lineHeight,
+    "--reading-width": `${props.preferences.readingWidth}px`,
+  } as CSSProperties;
+
   return (
-    <section className="editor">
+    <section className="editor" data-editor-theme={editorTheme} style={editorStyle}>
       {editorError && <p className="editor-error" role="alert">{editorError}</p>}
       {attachmentStatus && <p className="attachment-success" role="status">{attachmentStatus}</p>}
       <div className="editor-header">
         <div className="editor-title-area">
           <input
+            ref={titleInputRef}
             className="note-title-input"
             value={note.title}
             onChange={(event) => props.onChange({ title: event.target.value })}
@@ -364,6 +382,7 @@ export function Editor(props: EditorProps) {
             ref={textareaRef}
             className="markdown-input"
             value={note.content}
+            wrap={props.preferences.wordWrap ? "soft" : "off"}
             onChange={(event) => props.onChange({ content: event.target.value })}
             placeholder={"# Comece a escrever\n\nUse Markdown para organizar suas ideias..."}
             spellCheck
@@ -386,7 +405,7 @@ export function Editor(props: EditorProps) {
           </div>
         )}
       </div>
-      {mode !== "edit" && <TableOfContents headings={headings} onNavigate={navigateToHeading} />}
+      {mode !== "edit" && props.preferences.showTableOfContents && <TableOfContents headings={headings} onNavigate={navigateToHeading} />}
       <AttachmentPanel
         attachments={attachments}
         isLoading={isLoadingAttachments}
@@ -407,7 +426,7 @@ export function Editor(props: EditorProps) {
         onSelectNote={props.onSelectBacklink}
       />
       <footer className="editor-footer">
-        <EditorStats content={note.content} />
+        {props.preferences.showStatistics && <EditorStats content={note.content} />}
         <span>{props.isSaving ? "Salvando..." : props.isDirty ? "Salvamento automático pendente" : "Atualizado"}</span>
       </footer>
       {isNotePickerOpen && (

@@ -4,7 +4,7 @@ import { Editor } from "./components/editor/Editor";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Dashboard } from "./components/projects/Dashboard";
 import { ProjectDetails } from "./components/projects/ProjectDetails";
-import { BackupSettings } from "./components/settings/BackupSettings";
+import { SettingsPage } from "./components/settings/SettingsPage";
 import type { Collection } from "./components/layout/Sidebar";
 import { useDashboard } from "./hooks/useDashboard";
 import { useFolders } from "./hooks/useFolders";
@@ -14,6 +14,8 @@ import { useProjects } from "./hooks/useProjects";
 import { useRecentNotes } from "./hooks/useRecentNotes";
 import { useSearch } from "./hooks/useSearch";
 import { useTags } from "./hooks/useTags";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { usePreferences } from "./hooks/usePreferences";
 import { resolveNoteLinkTarget } from "./lib/noteLinks";
 import {
   appendNoteNavigation,
@@ -51,7 +53,9 @@ function App() {
   const [noteHistory, setNoteHistory] = useState<NoteHistory>(emptyNoteHistory);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const noteHistoryRef = useRef(noteHistory);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const navigationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const { preferences, resolvedTheme, savePreferences, resetPreferences } = usePreferences();
 
   const updateNoteHistory = useCallback((next: NoteHistory) => {
     noteHistoryRef.current = next;
@@ -292,16 +296,10 @@ function App() {
     void run(notes.saveCurrent);
   }, [notes.saveCurrent, run]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        if (notes.isDirty) save();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [notes.isDirty, save]);
+  useKeyboardShortcuts(preferences.shortcuts, {
+    focusSearch: () => searchInputRef.current?.focus(),
+    saveNote: save,
+  });
 
   const navigateToNote = useCallback((target: NoteLinkTarget) => {
     const destination = resolveNoteLinkTarget(target, notes.notes);
@@ -346,6 +344,7 @@ function App() {
         onLoadMore: search.loadMore,
         onSelectResult: selectSearchResult,
         onSave: save,
+        searchInputRef,
         onGoBack: () => moveInNoteHistory(-1),
         onGoForward: () => moveInNoteHistory(1),
         onToggleSettings: () => setSettingsOpen((current) => !current),
@@ -381,7 +380,13 @@ function App() {
         </div>
       )}
       {settingsOpen ? (
-        <BackupSettings onPrepareOperation={notes.saveCurrent} onRestored={restoreCompleted} />
+        <SettingsPage
+          preferences={preferences}
+          onSavePreferences={savePreferences}
+          onResetPreferences={resetPreferences}
+          onPrepareOperation={notes.saveCurrent}
+          onRestored={restoreCompleted}
+        />
       ) : collection.type === "dashboard" ? (
         <Dashboard
           data={dashboard.data}
@@ -419,6 +424,8 @@ function App() {
               folders={folders.folders}
               projects={projects.projects}
               tags={tags.tags}
+              preferences={preferences.editor}
+              globalTheme={resolvedTheme}
               isDirty={notes.isDirty}
               isSaving={notes.isSaving}
               backlinks={backlinks.backlinks}

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test:ui": "vitest run",
     "test:links": "node --experimental-strip-types --test tests/note-links.test.mjs tests/note-history.test.mjs",
     "test:attachments": "node --experimental-strip-types --test tests/attachment-types.test.mjs",
     "preview": "vite preview",
@@ -26,10 +27,13 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
+    "jsdom": "^31.2.0",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   }
 }

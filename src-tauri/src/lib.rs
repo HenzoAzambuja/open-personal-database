@@ -26,6 +26,7 @@ pub fn run() {
             commands::backup::inspect_backup,
             commands::backup::restore_backup,
             commands::database::get_database_status,
+            commands::storage::get_storage_info,
             commands::notes::list_notes,
             commands::notes::get_note,
             commands::notes::list_note_backlinks,
