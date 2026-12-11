@@ -80,14 +80,14 @@ export function Header(props: HeaderProps) {
     <header className="app-header">
       <div className="brand">
         <div className="brand-mark"><Database size={18} /></div>
-        <div>
+        <div className="brand-copy">
           <strong>Open Personal Database</strong>
           <span>Seu espaço pessoal, local e privado</span>
         </div>
-        <div className="history-controls" aria-label="Histórico interno de notas">
-          <button className="icon-button" disabled={!canGoBack} onClick={onGoBack} title="Voltar à nota anterior"><ArrowLeft size={16} /></button>
-          <button className="icon-button" disabled={!canGoForward} onClick={onGoForward} title="Avançar no histórico de notas"><ArrowRight size={16} /></button>
-        </div>
+      </div>
+      <div className="history-controls" aria-label="Histórico interno de notas">
+        <button className="icon-button" disabled={!canGoBack} onClick={onGoBack} title="Voltar à nota anterior"><ArrowLeft size={16} /></button>
+        <button className="icon-button" disabled={!canGoForward} onClick={onGoForward} title="Avançar no histórico de notas"><ArrowRight size={16} /></button>
       </div>
       <div className="search-wrap">
         <Search size={16} aria-hidden="true" />

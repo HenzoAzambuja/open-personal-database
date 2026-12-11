@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { searchService } from "../services/searchService";
 import type { SearchFilters, SearchResult } from "../types/models";
 
@@ -10,7 +10,9 @@ export function useSearch(query: string, filters: SearchFilters) {
   const [offset, setOffset] = useState(0);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const filterKey = JSON.stringify(filters);
+  const refresh = useCallback(() => setRevision((current) => current + 1), []);
 
   useEffect(() => setOffset(0), [query, filterKey]);
 
@@ -43,7 +45,7 @@ export function useSearch(query: string, filters: SearchFilters) {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [query, filterKey, offset]);
+  }, [query, filterKey, offset, revision]);
 
   return {
     results,
@@ -51,6 +53,7 @@ export function useSearch(query: string, filters: SearchFilters) {
     offset,
     isSearching,
     error,
+    refresh,
     hasMore: offset + PAGE_SIZE < total,
     loadMore: () => setOffset((current) => current + PAGE_SIZE),
   };

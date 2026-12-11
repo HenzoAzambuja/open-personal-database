@@ -2,10 +2,11 @@ import { useState } from "react";
 import {
   ChevronDown, ChevronRight, FilePlus2, Folder, FolderPlus, Heart,
   Layers3, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2, FolderKanban,
-  Files, Pencil,
+  Pencil,
 } from "lucide-react";
 import type { Folder as FolderModel, Note, Project, Tag } from "../../types/models";
 import { RecentNotes } from "./RecentNotes";
+import { NoteListItem } from "./NoteListItem";
 
 export type Collection =
   | { type: "dashboard" }
@@ -28,6 +29,7 @@ interface SidebarProps {
   collection: Collection;
   onSelectCollection: (collection: Collection) => void;
   onSelectNote: (id: string) => void;
+  onDeleteNote: (note: Note) => void;
   onCreateNote: (folderId?: string | null) => void;
   onCreateFolder: (parentId?: string | null) => void;
   onRenameFolder: (id: string, name: string) => void;
@@ -48,6 +50,7 @@ interface FolderBranchProps {
   selectedNoteId: string | null;
   onSelectCollection: (collection: Collection) => void;
   onSelectNote: (id: string) => void;
+  onDeleteNote: (note: Note) => void;
   onCreateNote: (folderId?: string | null) => void;
   onCreateFolder: (parentId?: string | null) => void;
   onRenameFolder: (id: string, name: string) => void;
@@ -83,11 +86,13 @@ function FolderBranch(props: FolderBranchProps) {
       {open && (
         <div className="tree-children">
           {folderNotes.map((note) => (
-            <button key={note.id} className={`note-row ${selectedNoteId === note.id ? "note-active" : ""}`} onClick={() => props.onSelectNote(note.id)}>
-              <span className="note-row-marker" />
-              <span className="note-row-title">{note.title || "Sem título"}</span>
-              {note.is_favorite && <Heart size={12} className="favorite-mark" fill="currentColor" />}
-            </button>
+            <NoteListItem
+              key={note.id}
+              note={note}
+              selected={selectedNoteId === note.id}
+              onSelect={props.onSelectNote}
+              onDelete={props.onDeleteNote}
+            />
           ))}
           {children.map((child) => (
             <FolderBranch key={child.id} {...props} folder={child} />
@@ -111,9 +116,6 @@ export function Sidebar(props: SidebarProps) {
         <button className={active("dashboard") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "dashboard" })}>
           <LayoutDashboard size={16} /><span>Dashboard</span><small>{props.projects.length}</small>
         </button>
-        <button className={active("all") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "all" })}>
-          <Files size={16} /><span>Todas as notas</span><small>{props.notes.length}</small>
-        </button>
         <button className={active("favorites") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "favorites" })}>
           <Heart size={16} /><span>Favoritas</span><small>{props.notes.filter((note) => note.is_favorite).length}</small>
         </button>
@@ -124,15 +126,20 @@ export function Sidebar(props: SidebarProps) {
         error={props.recentNotesError}
         selectedNoteId={props.selectedNoteId}
         onSelectNote={props.onSelectNote}
+        onDeleteNote={props.onDeleteNote}
       />
       {props.collection.type !== "all" && props.collection.type !== "dashboard" && (
         <section className="collection-note-list">
           <div className="section-heading"><span>Notas nesta visualização</span><small>{props.visibleNotes.length}</small></div>
           {props.visibleNotes.map((note) => (
-            <button key={note.id} className={`note-row ${props.selectedNoteId === note.id ? "note-active" : ""}`} onClick={() => props.onSelectNote(note.id)}>
-              <span className="note-row-marker" /><span className="note-row-title">{note.title || "Sem título"}</span>
-              {note.is_favorite && <Heart size={12} className="favorite-mark" fill="currentColor" />}
-            </button>
+            <NoteListItem
+              key={note.id}
+              note={note}
+              variant="collection"
+              selected={props.selectedNoteId === note.id}
+              onSelect={props.onSelectNote}
+              onDelete={props.onDeleteNote}
+            />
           ))}
           {!props.visibleNotes.length && <p className="sidebar-empty">Nenhuma nota nesta visualização.</p>}
         </section>
@@ -153,6 +160,7 @@ export function Sidebar(props: SidebarProps) {
               selectedNoteId={props.selectedNoteId}
               onSelectCollection={props.onSelectCollection}
               onSelectNote={props.onSelectNote}
+              onDeleteNote={props.onDeleteNote}
               onCreateNote={props.onCreateNote}
               onCreateFolder={props.onCreateFolder}
               onRenameFolder={props.onRenameFolder}
@@ -160,10 +168,14 @@ export function Sidebar(props: SidebarProps) {
             />
           )) : <p className="sidebar-empty">Nenhuma pasta criada.</p>}
           {props.notes.filter((note) => !note.folder_id).map((note) => (
-            <button key={note.id} className={`note-row root-note ${props.selectedNoteId === note.id ? "note-active" : ""}`} onClick={() => props.onSelectNote(note.id)}>
-              <span className="note-row-marker" /><span className="note-row-title">{note.title || "Sem título"}</span>
-              {note.is_favorite && <Heart size={12} className="favorite-mark" fill="currentColor" />}
-            </button>
+            <NoteListItem
+              key={note.id}
+              note={note}
+              variant="root"
+              selected={props.selectedNoteId === note.id}
+              onSelect={props.onSelectNote}
+              onDelete={props.onDeleteNote}
+            />
           ))}
         </div>
       </section>

@@ -17,6 +17,7 @@ import { useTags } from "./hooks/useTags";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { usePreferences } from "./hooks/usePreferences";
 import { resolveNoteLinkTarget } from "./lib/noteLinks";
+import { confirmNoteDeletion } from "./lib/noteDeletion";
 import {
   appendNoteNavigation,
   emptyNoteHistory,
@@ -53,6 +54,7 @@ function App() {
   const [noteHistory, setNoteHistory] = useState<NoteHistory>(emptyNoteHistory);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const noteHistoryRef = useRef(noteHistory);
+  const pendingNoteDeletesRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const navigationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const { preferences, resolvedTheme, savePreferences, resetPreferences } = usePreferences();
@@ -121,10 +123,14 @@ function App() {
     if (collection.type === "favorites") return notes.notes.filter((note) => note.is_favorite);
     if (collection.type === "folder") return notes.notes.filter((note) => note.folder_id === collection.id);
     if (collection.type === "project" || collection.type === "tag") {
-      return collectionNotes.map((item) => notes.notes.find((note) => note.id === item.id) ?? item);
+      return collectionNotes.flatMap((item) => {
+        const note = notes.notes.find((candidate) => candidate.id === item.id);
+        if (note) return [note];
+        return notes.isLoading ? [item] : [];
+      });
     }
     return notes.notes;
-  }, [collection, collectionNotes, notes.notes]);
+  }, [collection, collectionNotes, notes.isLoading, notes.notes]);
 
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setActionError(null);
@@ -191,17 +197,25 @@ function App() {
     }
   }, [selectCollection, selectNote]);
 
-  const deleteSelectedNote = useCallback((note: Note) => {
-    if (!window.confirm(`Excluir a nota "${note.title}"? Essa ação não pode ser desfeita.`)) return;
+  const deleteNoteWithConfirmation = useCallback((note: Note) => {
+    if (pendingNoteDeletesRef.current.has(note.id)) return;
+    const currentNote = notes.selectedNote?.id === note.id ? notes.selectedNote : note;
+    if (!confirmNoteDeletion(currentNote.title)) return;
+    pendingNoteDeletesRef.current.add(note.id);
     void run(async () => {
-      await notes.deleteNote(note.id);
-      const result = removeNoteFromHistory(noteHistoryRef.current, note.id);
-      updateNoteHistory(result.history);
-      if (result.selectedId) {
-        await navigateToNoteById(result.selectedId, result.history.index);
+      try {
+        await notes.deleteNote(note.id);
+        search.refresh();
+        const result = removeNoteFromHistory(noteHistoryRef.current, note.id);
+        updateNoteHistory(result.history);
+        if (result.selectedId) {
+          await navigateToNoteById(result.selectedId, result.history.index);
+        }
+      } finally {
+        pendingNoteDeletesRef.current.delete(note.id);
       }
     });
-  }, [navigateToNoteById, notes.deleteNote, run, updateNoteHistory]);
+  }, [navigateToNoteById, notes.deleteNote, notes.selectedNote, run, search.refresh, updateNoteHistory]);
 
   const createNote = useCallback((folderId?: string | null) => {
     setSettingsOpen(false);
@@ -314,13 +328,6 @@ function App() {
   }, [notes.notes, selectNote]);
 
   const error = actionError || notes.error || folders.error || projects.error || tags.error || search.error || collectionError;
-  const activeTitle = collection.type === "project"
-    ? projects.projects.find((project) => project.id === collection.id)?.name
-    : collection.type === "tag"
-      ? tags.tags.find((tag) => tag.id === collection.id)?.name
-      : collection.type === "folder"
-        ? folders.folders.find((folder) => folder.id === collection.id)?.name
-        : collection.type === "favorites" ? "Favoritas" : "Todas as notas";
 
   return (
     <MainLayout
@@ -358,6 +365,7 @@ function App() {
         recentNotes: recent.recentNotes,
         recentNotesLoading: recent.isLoading,
         recentNotesError: recent.error,
+        onDeleteNote: deleteNoteWithConfirmation,
         selectedNoteId: notes.selectedNote?.id ?? null,
         collection,
         onSelectCollection: selectCollection,
@@ -411,10 +419,6 @@ function App() {
         />
       ) : (
         <>
-          <div className="collection-heading">
-            <div><span className="eyebrow">ESPAÇO DE TRABALHO</span><h2>{activeTitle}</h2></div>
-            <span className="collection-count">{visibleNotes.length} {visibleNotes.length === 1 ? "nota" : "notas"}</span>
-          </div>
           {notes.isLoading && !notes.selectedNote ? (
             <div className="loading-state">Carregando dados locais...</div>
           ) : (
@@ -437,7 +441,7 @@ function App() {
                 if (notes.selectedNote) void run(() => notes.setFavorite(notes.selectedNote!.id, !notes.selectedNote!.is_favorite));
               }}
               onDeleteNote={() => {
-                if (notes.selectedNote) deleteSelectedNote(notes.selectedNote);
+                if (notes.selectedNote) deleteNoteWithConfirmation(notes.selectedNote);
               }}
               onSelectBacklink={selectNote}
               onNavigateNote={navigateToNote}

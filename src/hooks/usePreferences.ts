@@ -38,10 +38,12 @@ export function usePreferences(): {
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
     document.documentElement.style.colorScheme = resolvedTheme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
-      "content",
-      resolvedTheme === "dark" ? "#15161a" : "#f7f6f8",
-    );
+    const backgroundColor = getComputedStyle(document.documentElement)
+      .getPropertyValue("--color-background")
+      .trim();
+    if (backgroundColor) {
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", backgroundColor);
+    }
   }, [resolvedTheme]);
 
   return { preferences, resolvedTheme, savePreferences, resetPreferences };
