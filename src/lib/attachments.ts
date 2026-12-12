@@ -3,8 +3,12 @@ import type { Attachment } from "../types/models";
 const imageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const textTypes = new Set(["text/plain", "text/markdown", "text/csv", "application/json"]);
 
+export function isSupportedImageMimeType(mimeType: string | null | undefined) {
+  return mimeType !== null && mimeType !== undefined && imageTypes.has(mimeType.toLowerCase());
+}
+
 export function isPreviewImage(attachment: Attachment) {
-  return attachment.mime_type !== null && imageTypes.has(attachment.mime_type);
+  return isSupportedImageMimeType(attachment.mime_type);
 }
 
 export function isPreviewPdf(attachment: Attachment) {

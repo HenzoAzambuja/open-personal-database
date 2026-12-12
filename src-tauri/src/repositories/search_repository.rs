@@ -193,6 +193,12 @@ mod tests {
             .execute("INSERT INTO notes(id, folder_id, title, content) VALUES ('note', 'folder', 'Coração', 'conteúdo privado')", [])
             .expect("insert note");
         connection
+            .execute(
+                "INSERT INTO notes(id, title, content) VALUES ('standalone-note', 'Nota independente', 'conteudo sem pasta')",
+                [],
+            )
+            .expect("insert note without folder");
+        connection
             .execute("INSERT INTO projects(id, name, description) VALUES ('project', 'Projeto', 'pesquisa avançada')", [])
             .expect("insert project");
         connection
@@ -206,6 +212,7 @@ mod tests {
             .expect("insert tag");
 
         assert_eq!(find(&connection, "CORACAO"), vec!["note"]);
+        assert_eq!(find(&connection, "independente"), vec!["standalone-note"]);
         let mut multi = find(&connection, "pesquisa avançada");
         multi.sort();
         assert_eq!(multi, vec!["folder", "project", "tag", "task"]);

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import type { CSSProperties } from "react";
 import {
   Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
@@ -7,6 +7,17 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
+import { isSupportedImageMimeType } from "../../lib/attachments";
+import {
+  applyHeadingAtRange,
+  continueTaskListAtCursor,
+  createMarkdownTable,
+  createTaskListMarkdown,
+  getHeadingLevelAtCursor,
+  insertMarkdownBlock,
+  toggleTaskAtIndex,
+  type HeadingLevel,
+} from "../../lib/markdownEditor";
 import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks";
 import type {
   Attachment,
@@ -67,6 +78,7 @@ export function Editor(props: EditorProps) {
   const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
   const [viewerAttachment, setViewerAttachment] = useState<Attachment | null>(null);
   const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
+  const [selectedHeadingLevel, setSelectedHeadingLevel] = useState<HeadingLevel | null>(null);
   const [pendingNoteLinkTitle, setPendingNoteLinkTitle] = useState<string | null>(null);
   const [linkResolutions, setLinkResolutions] = useState<NoteLinkResolution[]>([]);
   const [isResolvingNoteLink, setIsResolvingNoteLink] = useState(false);
@@ -76,10 +88,14 @@ export function Editor(props: EditorProps) {
   const previewRef = useRef<HTMLDivElement>(null);
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const currentNoteIdRef = useRef(note?.id);
+  const currentContentRef = useRef(note?.content);
+  const imageSelectionRef = useRef<{ noteId: string; content: string; start: number; end: number } | null>(null);
   const linkResolutionNoteIdRef = useRef<string | null>(null);
   const attachmentUploadQueueRef = useRef<Promise<void>>(Promise.resolve());
   currentNoteIdRef.current = note?.id;
+  currentContentRef.current = note?.content;
   const availableNotes = props.notes.filter((item) => item.id !== note?.id);
   const notePickerResults = availableNotes.filter((item) =>
     item.title.toLocaleLowerCase().includes(notePickerQuery.trim().toLocaleLowerCase()),
@@ -99,6 +115,7 @@ export function Editor(props: EditorProps) {
 
   useEffect(() => {
     setMode(props.preferences.defaultViewMode);
+    setSelectedHeadingLevel(note ? getHeadingLevelAtCursor(note.content, 0) : null);
     setEditorError(null);
     setAttachmentStatus(null);
     setViewerAttachment(null);
@@ -174,21 +191,110 @@ export function Editor(props: EditorProps) {
     const selected = note.content.slice(start, end) || placeholder;
     const content = note.content.slice(0, start) + prefix + selected + suffix + note.content.slice(end);
     props.onChange({ content });
+    restoreEditorSelection(start + prefix.length + selected.length + suffix.length);
+  };
+
+  const restoreEditorSelection = (start: number, end = start) => {
     requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
       textarea.focus();
-      const cursor = start + prefix.length + selected.length + suffix.length;
-      textarea.setSelectionRange(cursor, cursor);
+      textarea.setSelectionRange(start, end);
     });
   };
 
+  const insertBlockAtCursor = (block: string) => {
+    if (!note) return;
+    const textarea = textareaRef.current;
+    const start = textarea?.selectionStart ?? note.content.length;
+    const end = textarea?.selectionEnd ?? note.content.length;
+    const insertion = insertMarkdownBlock(note.content, start, end, block);
+    props.onChange({ content: insertion.content });
+    if (!textarea) setMode("edit");
+    restoreEditorSelection(insertion.selectionStart, insertion.selectionEnd);
+  };
+
+  const applyHeading = (level: HeadingLevel) => {
+    const textarea = textareaRef.current;
+    if (!note || !textarea) return;
+    const result = applyHeadingAtRange(note.content, textarea.selectionStart, textarea.selectionEnd, level);
+    props.onChange({ content: result.content });
+    setSelectedHeadingLevel(level);
+    restoreEditorSelection(result.selectionStart, result.selectionEnd);
+  };
+
+  const handleEditorKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !note) return;
+    const result = continueTaskListAtCursor(note.content, event.currentTarget.selectionStart);
+    if (!result) return;
+    event.preventDefault();
+    props.onChange({ content: result.content });
+    restoreEditorSelection(result.selectionStart, result.selectionEnd);
+  };
+
+  const handleTaskToggle = (taskIndex: number, checked: boolean) => {
+    if (!note) return;
+    const content = toggleTaskAtIndex(note.content, taskIndex, checked);
+    if (content !== null && content !== note.content) props.onChange({ content });
+  };
+
+  const imageReference = (attachment: Attachment) => {
+    const alt = attachment.filename.replace(/\\/g, "\\\\").replace(/[\[\]]/g, "\\$&");
+    return `![${alt}](attachment:${attachment.id})`;
+  };
+
   const insertAttachmentImage = (attachment: Attachment) => {
-    const markdown = `![${attachment.filename}](attachment:${attachment.id})`;
+    const markdown = imageReference(attachment);
     if (textareaRef.current) {
       insertAtCursor("", "", markdown);
     } else if (note) {
       props.onChange({ content: `${note.content}${note.content ? "\n\n" : ""}${markdown}` });
       setMode("edit");
     }
+  };
+
+  const openImagePicker = () => {
+    if (!note) return;
+    const textarea = textareaRef.current;
+    imageSelectionRef.current = {
+      noteId: note.id,
+      content: note.content,
+      start: textarea?.selectionStart ?? note.content.length,
+      end: textarea?.selectionEnd ?? note.content.length,
+    };
+    imageInputRef.current?.click();
+  };
+
+  const handleToolbarImageSelected = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0] ?? null;
+    event.currentTarget.value = "";
+    const selection = imageSelectionRef.current;
+    imageSelectionRef.current = null;
+    if (!file || !selection) return;
+    if (!isSupportedImageMimeType(file.type)) {
+      setEditorError("Formato de imagem inválido. Use PNG, JPEG, GIF ou WebP.");
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      setEditorError("A imagem excede o limite de 50 MiB.");
+      return;
+    }
+
+    queueAttachmentUploads(selection.noteId, [{
+      name: file.name,
+      upload: () => attachmentService.add(selection.noteId, file),
+      onUploaded: (attachment) => {
+        if (currentNoteIdRef.current !== selection.noteId) return;
+        const content = currentContentRef.current ?? "";
+        const textarea = textareaRef.current;
+        const range = content === selection.content
+          ? { start: selection.start, end: selection.end }
+          : { start: textarea?.selectionStart ?? content.length, end: textarea?.selectionEnd ?? content.length };
+        const insertion = insertMarkdownBlock(content, range.start, range.end, imageReference(attachment));
+        props.onChange({ content: insertion.content });
+        restoreEditorSelection(insertion.selectionStart, insertion.selectionEnd);
+      },
+    }]);
   };
 
   const openNotePicker = () => {
@@ -273,7 +379,11 @@ export function Editor(props: EditorProps) {
     if (currentNoteIdRef.current === noteId) setAttachments(nextAttachments);
   };
 
-  const queueAttachmentUploads = (noteId: string, items: Array<{ name: string; upload: () => Promise<unknown> }>) => {
+  const queueAttachmentUploads = (noteId: string, items: Array<{
+    name: string;
+    upload: () => Promise<Attachment>;
+    onUploaded?: (attachment: Attachment) => void;
+  }>) => {
     const processBatch = async () => {
       setIsUploading(true);
       setEditorError(null);
@@ -282,7 +392,8 @@ export function Editor(props: EditorProps) {
       let uploaded = 0;
       for (const item of items) {
         try {
-          await item.upload();
+          const attachment = await item.upload();
+          item.onUploaded?.(attachment);
           uploaded += 1;
         } catch (reason) {
           failures.push(`${item.name}: ${String(reason)}`);
@@ -463,8 +574,28 @@ export function Editor(props: EditorProps) {
       </div>
 
       {mode !== "preview" && (
-        <EditorToolbar onInsert={insertAtCursor} onCreateNoteLink={openNotePicker} />
+        <EditorToolbar
+          onInsert={insertAtCursor}
+          headingLevel={textareaRef.current
+            ? getHeadingLevelAtCursor(note.content, textareaRef.current.selectionStart)
+            : selectedHeadingLevel}
+          onApplyHeading={applyHeading}
+          onInsertTaskList={() => insertBlockAtCursor(createTaskListMarkdown())}
+          onInsertTable={(rows, columns) => insertBlockAtCursor(createMarkdownTable(rows, columns))}
+          onInsertDivider={() => insertBlockAtCursor("---")}
+          onCreateNoteLink={openNotePicker}
+          onChooseImage={openImagePicker}
+          isUploadingImage={isUploading}
+        />
       )}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        hidden
+        onChange={handleToolbarImageSelected}
+        aria-label="Selecionar imagem para inserir no Markdown"
+      />
       <div className={`editor-body mode-${mode}`}>
         {(mode === "edit" || mode === "split") && (
           <textarea
@@ -473,6 +604,8 @@ export function Editor(props: EditorProps) {
             value={note.content}
             wrap={props.preferences.wordWrap ? "soft" : "off"}
             onChange={(event) => props.onChange({ content: event.target.value })}
+            onKeyDown={handleEditorKeyDown}
+            onSelect={(event) => setSelectedHeadingLevel(getHeadingLevelAtCursor(event.currentTarget.value, event.currentTarget.selectionStart))}
             placeholder={"# Comece a escrever\n\nUse Markdown para organizar suas ideias..."}
             spellCheck
             aria-label="Conteúdo Markdown"
@@ -487,6 +620,7 @@ export function Editor(props: EditorProps) {
                 linkResolutionNoteIdRef.current === note.id ? linkResolutions : []
               }
               onNavigateNote={navigateFromPreview}
+              onToggleTask={handleTaskToggle}
               onOpenAttachment={(id) => {
                 const attachment = attachments.find((item) => item.id === id);
                 if (attachment) setViewerAttachment(attachment);

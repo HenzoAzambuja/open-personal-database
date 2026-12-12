@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  ChevronDown, ChevronRight, FilePlus2, Folder, FolderPlus, Heart,
+  ChevronDown, ChevronRight, FilePlus2, FileText, Folder, FolderPlus, Heart,
   Layers3, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2, FolderKanban,
   Pencil,
 } from "lucide-react";
@@ -113,6 +113,9 @@ export function Sidebar(props: SidebarProps) {
         <button title="Criar nota" onClick={() => props.onCreateNote(null)}><Plus size={16} /></button>
       </div>
       <nav className="primary-nav">
+        <button className={active("all") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "all" })}>
+          <FileText size={16} /><span>Todas as notas</span>
+        </button>
         <button className={active("dashboard") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "dashboard" })}>
           <LayoutDashboard size={16} /><span>Dashboard</span><small>{props.projects.length}</small>
         </button>
@@ -128,7 +131,7 @@ export function Sidebar(props: SidebarProps) {
         onSelectNote={props.onSelectNote}
         onDeleteNote={props.onDeleteNote}
       />
-      {props.collection.type !== "all" && props.collection.type !== "dashboard" && (
+      {props.collection.type !== "dashboard" && (
         <section className="collection-note-list">
           <div className="section-heading"><span>Notas nesta visualização</span><small>{props.visibleNotes.length}</small></div>
           {props.visibleNotes.map((note) => (
@@ -167,16 +170,6 @@ export function Sidebar(props: SidebarProps) {
               onDeleteFolder={props.onDeleteFolder}
             />
           )) : <p className="sidebar-empty">Nenhuma pasta criada.</p>}
-          {props.notes.filter((note) => !note.folder_id).map((note) => (
-            <NoteListItem
-              key={note.id}
-              note={note}
-              variant="root"
-              selected={props.selectedNoteId === note.id}
-              onSelect={props.onSelectNote}
-              onDelete={props.onDeleteNote}
-            />
-          ))}
         </div>
       </section>
       <section className="sidebar-section">

@@ -16,6 +16,7 @@ interface MarkdownPreviewProps {
   linkResolutions: NoteLinkResolution[];
   onNavigateNote: (target: NoteLinkTarget) => void;
   onOpenAttachment: (id: string) => void;
+  onToggleTask: (taskIndex: number, checked: boolean) => void;
   onError: (message: string) => void;
 }
 
@@ -25,6 +26,7 @@ export function MarkdownPreview({
   linkResolutions,
   onNavigateNote,
   onOpenAttachment,
+  onToggleTask,
   onError,
 }: MarkdownPreviewProps) {
   useEffect(() => {
@@ -61,12 +63,33 @@ export function MarkdownPreview({
     let markdown = renderWikiLinks(content, notes, linkResolutions);
     markdown = markdown.replace(/!\[([^\]]*)\]\(attachment:([0-9a-f-]+)\)/gi, "![$1](#attachment-preview/$2)");
     markdown = markdown.replace(/\]\(attachment:([0-9a-f-]+)\)/gi, "](#attachment/$1)");
-    return DOMPurify.sanitize(marked.parse(markdown, { async: false }));
+    let taskIndex = 0;
+    const renderer = new marked.Renderer();
+    renderer.checkbox = ({ checked }) => {
+      const index = taskIndex;
+      taskIndex += 1;
+      const action = checked ? "Desmarcar tarefa" : "Marcar tarefa";
+      return `<input type="checkbox" data-task-index="${index}" aria-label="${action}"${checked ? ' checked=""' : ""}> `;
+    };
+    const rendered = marked.parse(markdown, {
+      async: false,
+      gfm: true,
+      renderer,
+    });
+    return DOMPurify.sanitize(rendered);
   }, [content, linkResolutions, notes]);
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const taskCheckbox = target.closest<HTMLInputElement>("input[data-task-index]");
+    if (taskCheckbox) {
+      const taskIndex = Number(taskCheckbox.dataset.taskIndex);
+      if (!Number.isInteger(taskIndex) || taskIndex < 0) return;
+      event.preventDefault();
+      onToggleTask(taskIndex, taskCheckbox.checked);
+      return;
+    }
     const image = target.closest("img[data-attachment-id]");
     if (image) {
       const id = image.getAttribute("data-attachment-id");
