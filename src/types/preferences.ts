@@ -18,7 +18,6 @@ export interface EditorPreferences {
   theme: EditorThemePreference;
   defaultViewMode: EditorViewMode;
   wordWrap: boolean;
-  showTableOfContents: boolean;
   showStatistics: boolean;
   focusBehavior: EditorFocusBehavior;
 }

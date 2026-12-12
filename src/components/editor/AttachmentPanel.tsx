@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, ExternalLink, Eye, FileImage, ImagePlus, Paperclip, Trash2, Upload } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, ExternalLink, Eye, FileImage, ImagePlus, Paperclip, Trash2, Upload } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { attachmentService } from "../../services/attachmentService";
@@ -27,6 +27,7 @@ export function AttachmentPanel(props: AttachmentPanelProps) {
   const onUploadPathsRef = useRef(props.onUploadPaths);
   const onUploadErrorRef = useRef(props.onUploadError);
   const [isDragging, setIsDragging] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(false);
   onUploadPathsRef.current = props.onUploadPaths;
   onUploadErrorRef.current = props.onUploadError;
 
@@ -68,14 +69,26 @@ export function AttachmentPanel(props: AttachmentPanelProps) {
   return <section ref={panelRef} className={`attachments-panel${isDragging ? " is-dragging" : ""}`}>
     <div className="attachments-heading">
       <div><Paperclip size={15} /><strong>Anexos</strong><span>{props.attachments.length}</span></div>
-      <button className="subtle-button" onClick={() => inputRef.current?.click()} disabled={props.isUploading}>
+      <button type="button" className="subtle-button" onClick={() => inputRef.current?.click()} disabled={props.isUploading}>
         <Upload size={14} />{props.isUploading ? "Enviando..." : "Adicionar arquivos"}
+      </button>
+      <button
+        type="button"
+        className="subtle-button attachments-collapse-button"
+        aria-label={isCollapsed ? "Expandir anexos" : "Recolher anexos"}
+        aria-expanded={!isCollapsed}
+        aria-controls="attachments-content"
+        onClick={() => setIsCollapsed((collapsed) => !collapsed)}
+      >
+        {isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
       </button>
       <input ref={inputRef} type="file" multiple hidden onChange={(event) => { if (event.currentTarget.files?.length) props.onUpload(event.currentTarget.files); event.currentTarget.value = ""; }} />
     </div>
-    {props.isLoading ? <p className="attachment-empty">Carregando...</p> : !props.attachments.length ? (
-      <p className="attachment-empty">Solte arquivos aqui ou use Adicionar arquivos.</p>
-    ) : <div className="attachment-grid">{props.attachments.map((attachment) => <AttachmentItem key={attachment.id} attachment={attachment} {...props} />)}</div>}
+    <div id="attachments-content" hidden={isCollapsed}>
+      {props.isLoading ? <p className="attachment-empty">Carregando...</p> : !props.attachments.length ? (
+        <p className="attachment-empty">Solte arquivos aqui ou use Adicionar arquivos.</p>
+      ) : <div className="attachment-grid">{props.attachments.map((attachment) => <AttachmentItem key={attachment.id} attachment={attachment} {...props} />)}</div>}
+    </div>
   </section>;
 }
 

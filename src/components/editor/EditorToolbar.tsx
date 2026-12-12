@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import {
   Bold,
+  ChevronsDownUp,
   Code2,
   Heading1,
   ImagePlus,
@@ -21,6 +22,7 @@ interface EditorToolbarProps {
   headingLevel: HeadingLevel | null;
   onApplyHeading: (level: HeadingLevel) => void;
   onInsertTaskList: () => void;
+  onInsertToggle: () => void;
   onInsertTable: (rows: number, columns: number) => void;
   onInsertDivider: () => void;
   onCreateNoteLink: () => void;
@@ -43,6 +45,7 @@ export function EditorToolbar({
   headingLevel,
   onApplyHeading,
   onInsertTaskList,
+  onInsertToggle,
   onInsertTable,
   onInsertDivider,
   onCreateNoteLink,
@@ -96,6 +99,9 @@ export function EditorToolbar({
       <div className="toolbar-group" aria-label="Blocos Markdown">
         <button type="button" title="Lista de tarefas" aria-label="Lista de tarefas" onClick={onInsertTaskList}>
           <ListChecks size={16} />
+        </button>
+        <button type="button" title="Inserir Toggle" aria-label="Inserir Toggle" onClick={onInsertToggle}>
+          <ChevronsDownUp size={16} />
         </button>
         <details className="toolbar-dropdown" ref={tableMenuRef}>
           <summary title="Inserir tabela" aria-label="Inserir tabela">

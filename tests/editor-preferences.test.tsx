@@ -41,7 +41,7 @@ const note: Note = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
-function renderEditor(preferences: EditorPreferences) {
+function renderEditor(preferences: EditorPreferences, backlinks: Note[] = []) {
   return render(
     <Editor
       note={note}
@@ -53,7 +53,7 @@ function renderEditor(preferences: EditorPreferences) {
       globalTheme="dark"
       isDirty={false}
       isSaving={false}
-      backlinks={[]}
+      backlinks={backlinks}
       backlinksLoading={false}
       backlinksError={null}
       onChange={vi.fn()}
@@ -82,17 +82,20 @@ describe("editor preferences", () => {
       theme: "light",
       defaultViewMode: "split",
       wordWrap: false,
-      showTableOfContents: true,
       showStatistics: false,
     };
-    const view = renderEditor(preferences);
+    const backlink: Note = { ...note, id: "backlink-1", title: "Referencing note" };
+    const view = renderEditor(preferences, [backlink]);
     const editor = document.querySelector(".editor");
     expect(editor?.getAttribute("data-editor-theme")).toBe("light");
     expect((editor as HTMLElement).style.getPropertyValue("--editor-font-size")).toBe("18px");
     expect((editor as HTMLElement).style.getPropertyValue("--editor-line-height")).toBe("2");
     expect((editor as HTMLElement).style.getPropertyValue("--reading-width")).toBe("900px");
     expect(screen.getByLabelText("Conteúdo Markdown").getAttribute("wrap")).toBe("off");
-    expect(screen.getByRole("navigation", { name: "Sumário" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Sumário" })).toBeNull();
+    expect(screen.queryByText("Nesta nota")).toBeNull();
+    expect(screen.getByText("Backlinks")).toBeTruthy();
+    expect(screen.getByText("Referencing note")).toBeTruthy();
     expect(document.querySelector(".editor-stats")).toBeNull();
     await waitFor(() => expect(document.querySelector(".editor-error")).toBeNull());
 

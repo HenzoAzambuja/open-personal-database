@@ -1,9 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
+import { openPath } from "@tauri-apps/plugin-opener";
 import { Editor } from "../src/components/editor/Editor";
 import { attachmentService } from "../src/services/attachmentService";
 import { DEFAULT_PREFERENCES } from "../src/lib/preferences";
 import type { Note } from "../src/types/models";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: vi.fn().mockResolvedValue("C:/exports/proof.txt"),
+}));
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openPath: vi.fn().mockResolvedValue(undefined),
+  openUrl: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("../src/services/attachmentService", () => ({
   attachmentService: {
@@ -116,6 +127,86 @@ describe("toolbar and Markdown preview", () => {
     expect(divider.onChange).toHaveBeenCalledWith({ content: "---" });
   });
 
+  it("inserts a Markdown toggle from the toolbar", () => {
+    const { onChange, unmount } = renderEditor();
+    const persistedContent = ":::toggle Título\n\nConteúdo\n:::";
+    fireEvent.click(screen.getByRole("button", { name: "Inserir Toggle" }));
+
+    expect(onChange).toHaveBeenCalledWith({ content: persistedContent });
+    unmount();
+    const reopened = renderEditor({ content: persistedContent, mode: "preview" });
+    expect(reopened.container.querySelector("details.markdown-toggle summary")?.textContent).toBe("Título");
+    expect(reopened.container.querySelector("details.markdown-toggle p")?.textContent).toBe("Conteúdo");
+  });
+
+  it("renders nested toggles with GFM content, special title characters, and stable Markdown", () => {
+    const content = [
+      ':::toggle R&D: "A" & B > C',
+      "# Internal heading",
+      "",
+      "- [ ] first task",
+      "- [x] completed task",
+      "",
+      "| Column |",
+      "| --- |",
+      "| value |",
+      "",
+      "[link](https://example.test)",
+      "![diagram](attachment:123e4567-e89b-12d3-a456-426614174000)",
+      "",
+      ":::toggle Nested block",
+      "**bold text**",
+      ":::",
+      ":::",
+    ].join("\n");
+    const { container, onChange, unmount } = renderEditor({ content, mode: "preview" });
+    const toggles = container.querySelectorAll<HTMLDetailsElement>("details.markdown-toggle");
+
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0].querySelector("summary")?.textContent).toBe('R&D: "A" & B > C');
+    expect(toggles[0].querySelector("h1")?.textContent).toBe("Internal heading");
+    expect(toggles[0].querySelectorAll("input[data-task-index]")).toHaveLength(2);
+    expect(toggles[0].querySelector("table td")?.textContent).toBe("value");
+    expect(toggles[0].querySelector('a[href="https://example.test"]')).toBeTruthy();
+    expect(toggles[0].querySelector('img[src="#attachment-preview/123e4567-e89b-12d3-a456-426614174000"]')).toBeTruthy();
+    expect(toggles[0].querySelector("details.markdown-toggle details.markdown-toggle strong")?.textContent).toBe("bold text");
+
+    fireEvent.click(toggles[0].querySelector<HTMLInputElement>("input[data-task-index]") as HTMLInputElement);
+    expect(onChange).toHaveBeenCalledWith({ content: content.replace("[ ] first task", "[x] first task") });
+    onChange.mockClear();
+    fireEvent.click(toggles[0].querySelector("summary") as HTMLElement);
+    expect(toggles[0].open).toBe(true);
+    fireEvent.click(toggles[0].querySelector("summary") as HTMLElement);
+    expect(toggles[0].open).toBe(false);
+    expect(onChange).not.toHaveBeenCalled();
+
+    unmount();
+    const reopened = renderEditor({ content, mode: "preview" });
+    expect(reopened.container.querySelectorAll("details.markdown-toggle")).toHaveLength(2);
+    expect(reopened.container.querySelector("details.markdown-toggle[open]")).toBeNull();
+  });
+
+  it("renders empty toggles and ignores toggle delimiters inside fenced code", () => {
+    const content = [
+      ":::toggle",
+      ":::",
+      ":::toggle Code example",
+      "```markdown",
+      ":::toggle not nested",
+      ":::",
+      "```",
+      ":::",
+    ].join("\n");
+    const { container } = renderEditor({ content, mode: "preview" });
+    const toggles = container.querySelectorAll<HTMLDetailsElement>("details.markdown-toggle");
+
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0].querySelector("summary")?.textContent).toBe("Toggle");
+    expect(toggles[0].children).toHaveLength(1);
+    expect(toggles[1].querySelectorAll("details.markdown-toggle")).toHaveLength(0);
+    expect(toggles[1].querySelector("pre code")?.textContent).toContain(":::toggle not nested");
+  });
+
   it("renders GFM checklists, tables, ordered and nested lists, and saves checkbox changes", () => {
     const content = [
       "- [ ] pending",
@@ -144,6 +235,89 @@ describe("toolbar and Markdown preview", () => {
 
     fireEvent.click(checkboxes[0]);
     expect(onChange).toHaveBeenCalledWith({ content: content.replace("[ ] pending", "[x] pending") });
+  });
+
+  it("renders and updates independent checklist items inside table cells", () => {
+    const content = [
+      "- [ ] Outside table",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| - [ ] First<br>- [x] Second | [ ] Third |",
+      "| [ ] Fourth | - [ ] Fifth |",
+    ].join("\n");
+    const { container, onChange } = renderEditor({ content, mode: "preview" });
+    const checkboxes = container.querySelectorAll<HTMLInputElement>("input[data-task-index]");
+
+    expect(checkboxes).toHaveLength(6);
+    expect(Array.from(checkboxes, (checkbox) => checkbox.checked)).toEqual([false, false, true, false, false, false]);
+    expect(container.querySelectorAll("table tbody tr")).toHaveLength(2);
+
+    fireEvent.click(checkboxes[2]);
+    expect(onChange).toHaveBeenNthCalledWith(1, { content: content.replace("[x] Second", "[ ] Second") });
+    fireEvent.click(checkboxes[4]);
+    expect(onChange).toHaveBeenNthCalledWith(2, { content: content.replace("[ ] Fourth", "[x] Fourth") });
+    fireEvent.click(checkboxes[0]);
+    expect(onChange).toHaveBeenNthCalledWith(3, { content: content.replace("[ ] Outside table", "[x] Outside table") });
+  });
+
+  it("collapses attachments without losing items or upload, view, open, export, and delete actions", async () => {
+    const attachment = {
+      id: "123e4567-e89b-12d3-a456-426614174001",
+      note_id: sourceNote.id,
+      filename: "proof.txt",
+      file_path: "attachments/proof.txt",
+      mime_type: "text/plain",
+      size_bytes: 128,
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const uploadedAttachment = { ...attachment, id: "123e4567-e89b-12d3-a456-426614174002", filename: "new.txt" };
+    vi.mocked(attachmentService.list)
+      .mockResolvedValueOnce([attachment])
+      .mockResolvedValueOnce([attachment, uploadedAttachment])
+      .mockResolvedValueOnce([uploadedAttachment]);
+    vi.mocked(attachmentService.add).mockResolvedValueOnce(uploadedAttachment);
+    vi.mocked(attachmentService.get).mockResolvedValueOnce({
+      attachment,
+      bytes: Array.from(new TextEncoder().encode("Preview content")),
+    });
+    vi.mocked(attachmentService.managedPath).mockResolvedValueOnce(attachment.file_path);
+    vi.mocked(attachmentService.export).mockResolvedValueOnce(undefined);
+    vi.mocked(attachmentService.delete).mockResolvedValueOnce(undefined);
+    const { container } = renderEditor();
+    const panelContent = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>("#attachments-content");
+      expect(element?.querySelector(".attachment-card")).toBeTruthy();
+      return element;
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Recolher anexos" }));
+    expect(panelContent?.hidden).toBe(true);
+    expect(panelContent?.querySelector(".attachment-card")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Adicionar arquivos/ })).toBeTruthy();
+
+    const upload = new File(["new file"], "new.txt", { type: "text/plain" });
+    const uploadInput = container.querySelector<HTMLInputElement>('input[type="file"][multiple]');
+    fireEvent.change(uploadInput as HTMLInputElement, { target: { files: [upload] } });
+    await waitFor(() => expect(attachmentService.add).toHaveBeenCalledWith(sourceNote.id, upload));
+    expect(panelContent?.hidden).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expandir anexos" }));
+    expect(panelContent?.hidden).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Visualizar proof.txt" }));
+    expect(await screen.findByRole("dialog", { name: "Visualizar proof.txt" })).toBeTruthy();
+    expect(await screen.findByText("Preview content")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Fechar visualizador" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Abrir proof.txt externamente" }));
+    await waitFor(() => expect(openPath).toHaveBeenCalledWith(attachment.file_path));
+    fireEvent.click(screen.getByRole("button", { name: "Exportar proof.txt" }));
+    await waitFor(() => expect(attachmentService.export).toHaveBeenCalledWith(attachment.id, "C:/exports/proof.txt"));
+
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Remover proof.txt" }));
+    await waitFor(() => expect(attachmentService.delete).toHaveBeenCalledWith(attachment.id));
+    expect(chooseSavePath).toHaveBeenCalledWith({ defaultPath: attachment.filename, title: "Salvar cópia do anexo" });
   });
 
   it("inserts an internal link in the stable UUID format using the existing note picker", () => {

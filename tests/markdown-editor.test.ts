@@ -5,6 +5,7 @@ import {
   continueTaskListAtCursor,
   createMarkdownTable,
   createTaskListMarkdown,
+  createToggleMarkdown,
   getHeadingLevelAtCursor,
   insertMarkdownBlock,
   toggleTaskAtIndex,
@@ -36,6 +37,22 @@ describe("Markdown editor transformations", () => {
     const html = marked.parse(checklist, { async: false, gfm: true });
     expect(html.match(/type="checkbox"/g)).toHaveLength(2);
     expect(toggleTaskAtIndex(checklist, 1, true)).toBe("- [ ] Tarefa 1\n- [x] Tarefa 2");
+  });
+
+  it("creates toggle blocks and updates only the indexed checklist marker in GFM tables", () => {
+    expect(createToggleMarkdown()).toBe(":::toggle Título\n\nConteúdo\n:::");
+    const content = [
+      "- [ ] Outside",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| - [ ] First<br>- [x] Second | [ ] Third |",
+      "| [ ] Fourth | - [ ] Fifth |",
+    ].join("\n");
+
+    expect(toggleTaskAtIndex(content, 2, false)).toBe(content.replace("[x] Second", "[ ] Second"));
+    expect(toggleTaskAtIndex(content, 4, true)).toBe(content.replace("[ ] Fourth", "[x] Fourth"));
+    expect(toggleTaskAtIndex(content, 6, true)).toBeNull();
   });
 
   it("inserts tables with selected dimensions and limits invalid sizes", () => {

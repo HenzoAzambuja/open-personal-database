@@ -75,3 +75,29 @@ cargo test --lib
   recuperar banco e anexos anteriores. Os dados atuais não são removidos durante
   a validação.
 - Sincronização entre dispositivos ainda não faz parte desta versão.
+
+## Sintaxe Markdown adicional
+
+Blocos expansíveis usam `:::toggle` e são armazenados integralmente no conteúdo
+da nota:
+
+```markdown
+:::toggle Título do bloco
+
+Conteúdo Markdown, inclusive listas, checklists, tabelas, links e imagens.
+
+:::
+```
+
+Blocos podem ser aninhados; cada `:::` fecha o bloco aberto mais interno. Cercas
+de código com crases ou tis não são interpretadas como delimitadores. O título
+aceita Markdown inline.
+
+Em células de tabelas GFM, checklists usam o marcador no início da célula ou
+após uma quebra HTML `<br>`:
+
+```markdown
+| Tarefas | Estado |
+| --- | --- |
+| - [ ] Primeira<br>- [x] Segunda | - [ ] Terceira |
+```

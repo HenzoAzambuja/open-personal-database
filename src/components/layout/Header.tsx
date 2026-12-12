@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, Database, Search, Save, CircleCheck, LoaderCircle, Settings, SlidersHorizontal, Star } from "lucide-react";
+import { ArrowLeft, ArrowRight, Search, Save, CircleCheck, LoaderCircle, Settings, SlidersHorizontal, Star } from "lucide-react";
 import type { Folder, Project, SearchFilters, SearchResult, Tag } from "../../types/models";
 import type { RefObject, KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -79,7 +79,7 @@ export function Header(props: HeaderProps) {
   return (
     <header className="app-header">
       <div className="brand">
-        <div className="brand-mark"><Database size={18} /></div>
+        <div className="brand-mark"><img src="/logo.png" alt="" aria-hidden="true" /></div>
         <div className="brand-copy">
           <strong>Open Personal Database</strong>
           <span>Seu espaço pessoal, local e privado</span>

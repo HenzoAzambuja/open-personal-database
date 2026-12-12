@@ -103,6 +103,10 @@ export function createTaskListMarkdown(itemCount = 2): string {
   return Array.from({ length: count }, (_, index) => `- [ ] Tarefa ${index + 1}`).join("\n");
 }
 
+export function createToggleMarkdown(): string {
+  return ":::toggle Título\n\nConteúdo\n:::";
+}
+
 export function createMarkdownTable(rowCount: number, columnCount: number): string {
   const rows = Number.isFinite(rowCount) ? Math.min(Math.max(Math.trunc(rowCount), 1), 20) : 2;
   const columns = Number.isFinite(columnCount) ? Math.min(Math.max(Math.trunc(columnCount), 1), 12) : 2;
@@ -154,11 +158,34 @@ export function continueTaskListAtCursor(content: string, cursor: number): Markd
 
 export function toggleTaskAtIndex(content: string, taskIndex: number, checked: boolean): string | null {
   if (!Number.isInteger(taskIndex) || taskIndex < 0) return null;
-  let taskNumber = 0;
-  let offset = 0;
-  let inFence: { marker: "`" | "~"; length: number } | null = null;
-  const lines = content.split("\n");
+  const markers = findTaskMarkers(content);
+  const marker = markers[taskIndex];
+  if (!marker) return null;
+  if (marker.checked === checked) return content;
+  return content.slice(0, marker.offset) + (checked ? "[x]" : "[ ]") + content.slice(marker.offset + 3);
+}
 
+interface TaskMarker {
+  offset: number;
+  checked: boolean;
+}
+
+interface MarkdownCell {
+  start: number;
+  end: number;
+}
+
+function findTaskMarkers(content: string): TaskMarker[] {
+  const markers: TaskMarker[] = [];
+  const lines = content.split("\n");
+  const lineOffsets: number[] = [];
+  let nextOffset = 0;
+  for (const line of lines) {
+    lineOffsets.push(nextOffset);
+    nextOffset += line.length + 1;
+  }
+
+  let inFence: { marker: "`" | "~"; length: number } | null = null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -169,19 +196,127 @@ export function toggleTaskAtIndex(content: string, taskIndex: number, checked: b
       } else if (marker === inFence.marker && fence[1].length >= inFence.length && !fence[2].trim()) {
         inFence = null;
       }
-    } else if (!inFence) {
+      continue;
+    }
+    if (inFence) continue;
+
+    if (line.includes("|") && index + 1 < lines.length && isTableSeparatorLine(lines[index + 1])) {
+      markers.push(...findTableTaskMarkers(line, lineOffsets[index]));
+      index += 2;
+      while (index < lines.length && isTableDataLine(lines[index])) {
+        markers.push(...findTableTaskMarkers(lines[index], lineOffsets[index]));
+        index += 1;
+      }
+      index -= 1;
+      continue;
+    }
+
+    if (!inFence) {
       const task = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]([ \t]+)(?=\S)/.exec(line);
       if (task) {
-        if (taskNumber === taskIndex) {
-          const isChecked = task[2].toLowerCase() === "x";
-          if (isChecked === checked) return content;
-          const checkboxOffset = offset + task[1].length;
-          return content.slice(0, checkboxOffset) + (checked ? "[x]" : "[ ]") + content.slice(checkboxOffset + 3);
-        }
-        taskNumber += 1;
+        markers.push({ offset: lineOffsets[index] + task[1].length, checked: task[2].toLowerCase() === "x" });
       }
     }
-    offset += line.length + 1;
   }
-  return null;
+  return markers;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const cells = splitMarkdownCells(line);
+  return cells.length > 0 && cells.every(({ start, end }) => /^:?-{3,}:?$/.test(line.slice(start, end).trim()));
+}
+
+function isTableDataLine(line: string): boolean {
+  return line.includes("|") && splitMarkdownCells(line).length > 0;
+}
+
+function splitMarkdownCells(line: string): MarkdownCell[] {
+  const separators: number[] = [];
+  let codeFenceLength = 0;
+  let backslashCount = 0;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (character === "\\") {
+      backslashCount += 1;
+      continue;
+    }
+    const escaped = backslashCount % 2 === 1;
+    backslashCount = 0;
+
+    if (character === "`" && !escaped) {
+      let runLength = 1;
+      while (line[index + runLength] === "`") runLength += 1;
+      if (!codeFenceLength) codeFenceLength = runLength;
+      else if (codeFenceLength === runLength) codeFenceLength = 0;
+      index += runLength - 1;
+      continue;
+    }
+    if (character === "|" && !escaped && !codeFenceLength) separators.push(index);
+  }
+
+  if (separators.length < 1) return [];
+  const cells: MarkdownCell[] = [];
+  let start = separators[0] === 0 ? 1 : 0;
+  for (const separator of separators) {
+    if (separator > start) cells.push({ start, end: separator });
+    start = separator + 1;
+  }
+  if (start < line.length) cells.push({ start, end: line.length });
+  return cells;
+}
+
+function findTableTaskMarkers(line: string, lineOffset: number): TaskMarker[] {
+  const markers: TaskMarker[] = [];
+  for (const cell of splitMarkdownCells(line)) {
+    const value = line.slice(cell.start, cell.end);
+    for (const segment of splitTableCellSegments(value)) {
+      const task = /^[ \t]*(?:[-*+][ \t]+)?\[([ xX])\][ \t]+/.exec(segment.value);
+      if (!task) continue;
+      const markerOffset = task[0].indexOf("[");
+      markers.push({
+        offset: lineOffset + cell.start + segment.start + markerOffset,
+        checked: task[1].toLowerCase() === "x",
+      });
+    }
+  }
+  return markers;
+}
+
+function splitTableCellSegments(value: string): Array<{ start: number; value: string }> {
+  const segments: Array<{ start: number; value: string }> = [];
+  let segmentStart = 0;
+  let inlineCodeLength = 0;
+  let backslashCount = 0;
+
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (character === "\\") {
+      backslashCount += 1;
+      continue;
+    }
+    const escaped = backslashCount % 2 === 1;
+    backslashCount = 0;
+
+    if (character === "`" && !escaped) {
+      let runLength = 1;
+      while (value[index + runLength] === "`") runLength += 1;
+      if (!inlineCodeLength) inlineCodeLength = runLength;
+      else if (inlineCodeLength === runLength) inlineCodeLength = 0;
+      index += runLength - 1;
+      continue;
+    }
+
+    if (character === "<" && !inlineCodeLength) {
+      const breakTag = /^<br\s*\/?>/i.exec(value.slice(index));
+      if (breakTag) {
+        segments.push({ start: segmentStart, value: value.slice(segmentStart, index) });
+        index += breakTag[0].length - 1;
+        segmentStart = index + 1;
+      }
+    }
+  }
+
+  segments.push({ start: segmentStart, value: value.slice(segmentStart) });
+  return segments;
 }

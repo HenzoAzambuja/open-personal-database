@@ -25,7 +25,6 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     theme: "auto",
     defaultViewMode: "edit",
     wordWrap: true,
-    showTableOfContents: true,
     showStatistics: true,
     focusBehavior: "none",
   },
@@ -71,9 +70,6 @@ function normalizeEditor(value: unknown): EditorPreferences {
     theme: enumValue(source.theme, editorThemes, DEFAULT_PREFERENCES.editor.theme),
     defaultViewMode: enumValue(source.defaultViewMode, viewModes, DEFAULT_PREFERENCES.editor.defaultViewMode),
     wordWrap: typeof source.wordWrap === "boolean" ? source.wordWrap : DEFAULT_PREFERENCES.editor.wordWrap,
-    showTableOfContents: typeof source.showTableOfContents === "boolean"
-      ? source.showTableOfContents
-      : DEFAULT_PREFERENCES.editor.showTableOfContents,
     showStatistics: typeof source.showStatistics === "boolean"
       ? source.showStatistics
       : DEFAULT_PREFERENCES.editor.showStatistics,

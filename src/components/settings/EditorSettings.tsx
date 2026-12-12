@@ -56,7 +56,6 @@ export function EditorSettings({ preferences, onChange }: EditorSettingsProps) {
       </div>
       <div className="settings-checkbox-list">
         <label><input type="checkbox" checked={preferences.wordWrap} onChange={(event) => update("wordWrap", event.target.checked)} /> Quebra automática de linha</label>
-        <label><input type="checkbox" checked={preferences.showTableOfContents} onChange={(event) => update("showTableOfContents", event.target.checked)} /> Exibir sumário no modo Preview/Split</label>
         <label><input type="checkbox" checked={preferences.showStatistics} onChange={(event) => update("showStatistics", event.target.checked)} /> Exibir estatísticas de palavras e caracteres</label>
       </div>
       <p className="settings-note">O salvamento automático permanece ativo (650 ms); Ctrl/Command+S continua disponível.</p>

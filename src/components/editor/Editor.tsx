@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
 import type { CSSProperties } from "react";
 import {
   Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
@@ -13,6 +13,7 @@ import {
   continueTaskListAtCursor,
   createMarkdownTable,
   createTaskListMarkdown,
+  createToggleMarkdown,
   getHeadingLevelAtCursor,
   insertMarkdownBlock,
   toggleTaskAtIndex,
@@ -34,7 +35,6 @@ import { EditorStats } from "./EditorStats";
 import { EditorToolbar } from "./EditorToolbar";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { AttachmentPanel } from "./AttachmentPanel";
-import { TableOfContents } from "./TableOfContents";
 
 interface EditorProps {
   note: Note | null;
@@ -85,7 +85,6 @@ export function Editor(props: EditorProps) {
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const previewRef = useRef<HTMLDivElement>(null);
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -108,10 +107,6 @@ export function Editor(props: EditorProps) {
     const excerpt = candidate.content.replace(/\s+/g, " ").trim().slice(0, 96);
     return [folderName, candidate.updated_at, excerpt].filter(Boolean).join(" · ");
   };
-  const headings = useMemo(
-    () => (note?.content.match(/^#{1,6}\s+.+$/gm) ?? []).map((heading) => heading.replace(/^#{1,6}\s+/, "").trim()),
-    [note?.content],
-  );
 
   useEffect(() => {
     setMode(props.preferences.defaultViewMode);
@@ -212,6 +207,19 @@ export function Editor(props: EditorProps) {
     props.onChange({ content: insertion.content });
     if (!textarea) setMode("edit");
     restoreEditorSelection(insertion.selectionStart, insertion.selectionEnd);
+  };
+
+  const insertToggle = () => {
+    if (!note) return;
+    const block = createToggleMarkdown();
+    const textarea = textareaRef.current;
+    const start = textarea?.selectionStart ?? note.content.length;
+    const end = textarea?.selectionEnd ?? note.content.length;
+    const insertion = insertMarkdownBlock(note.content, start, end, block);
+    props.onChange({ content: insertion.content });
+    if (!textarea) setMode("edit");
+    const titleStart = insertion.selectionStart - block.length + ":::toggle ".length;
+    restoreEditorSelection(titleStart, titleStart + "Título".length);
   };
 
   const applyHeading = (level: HeadingLevel) => {
@@ -367,11 +375,6 @@ export function Editor(props: EditorProps) {
     } finally {
       setIsResolvingNoteLink(false);
     }
-  };
-
-  const navigateToHeading = (index: number) => {
-    const headingsInPreview = previewRef.current?.querySelectorAll("h1,h2,h3,h4,h5,h6");
-    headingsInPreview?.[index]?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const refreshAttachments = async (noteId: string) => {
@@ -581,6 +584,7 @@ export function Editor(props: EditorProps) {
             : selectedHeadingLevel}
           onApplyHeading={applyHeading}
           onInsertTaskList={() => insertBlockAtCursor(createTaskListMarkdown())}
+          onInsertToggle={insertToggle}
           onInsertTable={(rows, columns) => insertBlockAtCursor(createMarkdownTable(rows, columns))}
           onInsertDivider={() => insertBlockAtCursor("---")}
           onCreateNoteLink={openNotePicker}
@@ -612,7 +616,7 @@ export function Editor(props: EditorProps) {
           />
         )}
         {(mode === "preview" || mode === "split") && (
-          <div className="preview-pane" ref={previewRef}>
+          <div className="preview-pane">
             <MarkdownPreview
               content={note.content}
               notes={props.notes}
@@ -631,7 +635,6 @@ export function Editor(props: EditorProps) {
           </div>
         )}
       </div>
-      {mode !== "edit" && props.preferences.showTableOfContents && <TableOfContents headings={headings} onNavigate={navigateToHeading} />}
       <AttachmentPanel
         attachments={attachments}
         isLoading={isLoadingAttachments}
