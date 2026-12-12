@@ -58,7 +58,8 @@ const sourceNote: Note = {
 function renderEditor(options: {
   content?: string;
   mode?: "edit" | "preview" | "split";
-  theme?: "light" | "dark";
+  theme?: "auto" | "light" | "dark";
+  globalTheme?: "light" | "dark";
   notes?: Note[];
   onChange?: ReturnType<typeof vi.fn>;
 } = {}) {
@@ -72,7 +73,7 @@ function renderEditor(options: {
       projects={[]}
       tags={[]}
       preferences={{ ...DEFAULT_PREFERENCES.editor, defaultViewMode: options.mode ?? "edit", theme: options.theme ?? "dark" }}
-      globalTheme="dark"
+      globalTheme={options.globalTheme ?? "dark"}
       isDirty={false}
       isSaving={false}
       backlinks={[]}
@@ -96,6 +97,87 @@ function renderEditor(options: {
 }
 
 describe("toolbar and Markdown preview", () => {
+  it("opens the fullscreen overlay beside the view modes and restores the same editor and note", () => {
+    const content = [
+      "# Current note",
+      "",
+      "- [ ] Overlay task",
+      "",
+      "| Column | Value |",
+      "| --- | --- |",
+      "| A | B |",
+      "",
+      ":::toggle Details",
+      "Toggle content",
+      ":::",
+      "",
+      "[External link](https://example.test)",
+    ].join("\n");
+    const { container, note, onChange } = renderEditor({ content, mode: "split" });
+    const editor = container.querySelector(".editor");
+    const textarea = screen.getByLabelText("Conteúdo Markdown");
+    const fullscreenButton = screen.getByRole("button", { name: "Abrir Preview em tela cheia" });
+
+    expect(fullscreenButton.closest(".view-switch")).toBeTruthy();
+    fireEvent.click(fullscreenButton);
+
+    const overlay = screen.getByRole("dialog", { name: "Preview em tela cheia" });
+    expect(overlay.getAttribute("data-editor-theme")).toBe("dark");
+    expect(overlay.querySelector("h1")?.textContent).toBe("Current note");
+    expect(overlay.querySelector("table tbody td")?.textContent).toBe("A");
+    expect(overlay.querySelector("details.markdown-toggle summary")?.textContent).toBe("Details");
+    expect(overlay.querySelector('a[href="https://example.test"]')).toBeTruthy();
+    expect(document.querySelectorAll(".markdown-preview")).toHaveLength(1);
+    expect(document.body.style.overflow).toBe("hidden");
+
+    fireEvent.click(overlay.querySelector<HTMLInputElement>("input[data-task-index]") as HTMLInputElement);
+    expect(onChange).toHaveBeenCalledWith({ content: content.replace("[ ] Overlay task", "[x] Overlay task") });
+    onChange.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Fechar Preview em tela cheia" }));
+    expect(screen.queryByRole("dialog", { name: "Preview em tela cheia" })).toBeNull();
+    expect(document.body.style.overflow).toBe("");
+    expect(container.querySelector(".editor")).toBe(editor);
+    expect(container.querySelector(".editor-body")?.classList.contains("mode-split")).toBe(true);
+    expect(screen.getByLabelText("Conteúdo Markdown")).toBe(textarea);
+    expect((screen.getByLabelText("Título da nota") as HTMLInputElement).value).toBe(note.title);
+
+    fireEvent.change(textarea, { target: { value: "Edited after closing" } });
+    expect(onChange).toHaveBeenCalledWith({ content: "Edited after closing" });
+  });
+
+  it("closes only the active fullscreen overlay with Escape", () => {
+    const { container } = renderEditor({ content: "# Preserved" });
+    const editor = container.querySelector(".editor");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Preview em tela cheia" })).toBeNull();
+    expect(container.querySelector(".editor")).toBe(editor);
+
+    fireEvent.click(screen.getByRole("button", { name: "Abrir Preview em tela cheia" }));
+    expect(screen.getByRole("dialog", { name: "Preview em tela cheia" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog", { name: "Preview em tela cheia" })).toBeNull();
+    expect(document.body.style.overflow).toBe("");
+    expect((screen.getByLabelText("Conteúdo Markdown") as HTMLTextAreaElement).value).toBe("# Preserved");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(container.querySelector(".editor")).toBe(editor);
+  });
+
+  it.each([
+    { theme: "light" as const, globalTheme: "dark" as const, expectedTheme: "light" },
+    { theme: "dark" as const, globalTheme: "light" as const, expectedTheme: "dark" },
+    { theme: "auto" as const, globalTheme: "light" as const, expectedTheme: "light" },
+    { theme: "auto" as const, globalTheme: "dark" as const, expectedTheme: "dark" },
+  ])("applies the resolved $expectedTheme theme in fullscreen", ({ theme, globalTheme, expectedTheme }) => {
+    renderEditor({ theme, globalTheme });
+    fireEvent.click(screen.getByRole("button", { name: "Abrir Preview em tela cheia" }));
+    expect(screen.getByRole("dialog", { name: "Preview em tela cheia" }).getAttribute("data-editor-theme"))
+      .toBe(expectedTheme);
+    fireEvent.click(screen.getByRole("button", { name: "Fechar Preview em tela cheia" }));
+  });
+
   it("applies a selected heading level to the current line", () => {
     const { onChange } = renderEditor({ content: "Meu título" });
     const textarea = screen.getByLabelText("Conteúdo Markdown") as HTMLTextAreaElement;

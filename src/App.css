@@ -56,7 +56,7 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-:root, .editor[data-editor-theme="dark"] {
+:root, .editor[data-editor-theme="dark"], .editor-preview-fullscreen[data-editor-theme="dark"] {
   color-scheme: dark;
   --ui-accent-896dcb: var(--color-accent);
   --ui-border-202126: #202126;
@@ -355,7 +355,7 @@
   --ui-surface-9a7fe8: #9a7fe8;
   --ui-surface-dfab5d: #dfab5d;
 }
-:root[data-theme="light"], .editor[data-editor-theme="light"] {
+:root[data-theme="light"], .editor[data-editor-theme="light"], .editor-preview-fullscreen[data-editor-theme="light"] {
   color-scheme: light;
   --ui-accent-896dcb: var(--color-accent);
   --ui-border-202126: #b7b9c3;
@@ -921,6 +921,14 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .markdown-input::placeholder { color: var(--ui-foreground-5f606a); }
 .mode-split .markdown-input { width: 50%; border-right: 1px solid var(--ui-border-2a2b31); }
 .preview-pane { min-width: 0; flex: 1; overflow: auto; padding: 14px 24px; }
+.editor-preview-fullscreen { position: fixed; z-index: 50; inset: 0; display: flex; flex-direction: column; overflow: hidden; color-scheme: inherit; background: var(--ui-surface-141519); }
+.editor-preview-fullscreen-close { position: absolute; z-index: 1; top: 16px; right: 22px; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--ui-border-393541); border-radius: 7px; color: var(--ui-foreground-c7c6ce); background: var(--ui-surface-191a1f); }
+.editor-preview-fullscreen-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 70px 32px 42px; }
+.editor-preview-fullscreen .markdown-preview { width: 100%; max-width: var(--reading-width); font-size: var(--editor-font-size); line-height: var(--editor-line-height); }
+@media (max-width: 640px) {
+  .editor-preview-fullscreen-close { top: 12px; right: 12px; }
+  .editor-preview-fullscreen-scroll { padding: 62px 16px 28px; }
+}
 .markdown-preview { max-width: 760px; margin: 0 auto; color: var(--ui-foreground-c7c6ce); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; font-synthesis: style; }
 .markdown-preview h1, .markdown-preview h2, .markdown-preview h3, .markdown-preview h4 { margin: 1.3em 0 .55em; color: var(--ui-foreground-eeeaf5); line-height: 1.35; }
 .markdown-preview h1 { font-size: 1.8em; }

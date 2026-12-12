@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
 import {
-  Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
+  Expand, Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
 } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
@@ -69,6 +70,7 @@ const AttachmentViewer = lazy(() => import("./AttachmentViewer").then((module) =
 export function Editor(props: EditorProps) {
   const { note } = props;
   const [mode, setMode] = useState<ViewMode>("edit");
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [tagIds, setTagIds] = useState<string[]>([]);
@@ -85,6 +87,8 @@ export function Editor(props: EditorProps) {
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
+  const closeFullscreenButtonRef = useRef<HTMLButtonElement>(null);
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -120,6 +124,26 @@ export function Editor(props: EditorProps) {
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [note?.id, props.preferences.defaultViewMode, props.preferences.focusBehavior]);
+
+  useEffect(() => {
+    if (!isPreviewFullscreen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setIsPreviewFullscreen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    closeFullscreenButtonRef.current?.focus();
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+      requestAnimationFrame(() => fullscreenButtonRef.current?.focus());
+    };
+  }, [isPreviewFullscreen]);
 
   useEffect(() => {
     if (!note) {
@@ -508,6 +532,23 @@ export function Editor(props: EditorProps) {
     "--editor-line-height": props.preferences.lineHeight,
     "--reading-width": `${props.preferences.readingWidth}px`,
   } as CSSProperties;
+  const markdownPreview = (
+    <MarkdownPreview
+      content={note.content}
+      notes={props.notes}
+      linkResolutions={
+        linkResolutionNoteIdRef.current === note.id ? linkResolutions : []
+      }
+      onNavigateNote={navigateFromPreview}
+      onToggleTask={handleTaskToggle}
+      onOpenAttachment={(id) => {
+        const attachment = attachments.find((item) => item.id === id);
+        if (attachment) setViewerAttachment(attachment);
+        else setEditorError("O anexo referenciado não existe mais nesta nota.");
+      }}
+      onError={setEditorError}
+    />
+  );
 
   return (
     <section className="editor" data-editor-theme={editorTheme} style={editorStyle}>
@@ -545,6 +586,14 @@ export function Editor(props: EditorProps) {
             <button className={mode === "edit" ? "view-active" : ""} onClick={() => setMode("edit")} title="Editar"><PencilLine size={15} /></button>
             <button className={mode === "split" ? "view-active" : ""} onClick={() => setMode("split")} title="Edição e visualização"><FilePlus2 size={15} /></button>
             <button className={mode === "preview" ? "view-active" : ""} onClick={() => setMode("preview")} title="Visualizar"><Eye size={15} /></button>
+            <button
+              ref={fullscreenButtonRef}
+              type="button"
+              aria-label="Abrir Preview em tela cheia"
+              aria-pressed={isPreviewFullscreen}
+              title="Abrir Preview em tela cheia"
+              onClick={() => setIsPreviewFullscreen(true)}
+            ><Expand size={15} /></button>
           </div>
         </div>
       </div>
@@ -615,24 +664,8 @@ export function Editor(props: EditorProps) {
             aria-label="Conteúdo Markdown"
           />
         )}
-        {(mode === "preview" || mode === "split") && (
-          <div className="preview-pane">
-            <MarkdownPreview
-              content={note.content}
-              notes={props.notes}
-              linkResolutions={
-                linkResolutionNoteIdRef.current === note.id ? linkResolutions : []
-              }
-              onNavigateNote={navigateFromPreview}
-              onToggleTask={handleTaskToggle}
-              onOpenAttachment={(id) => {
-                const attachment = attachments.find((item) => item.id === id);
-                if (attachment) setViewerAttachment(attachment);
-                else setEditorError("O anexo referenciado não existe mais nesta nota.");
-              }}
-              onError={setEditorError}
-            />
-          </div>
+        {(mode === "preview" || mode === "split") && !isPreviewFullscreen && (
+          <div className="preview-pane">{markdownPreview}</div>
         )}
       </div>
       <AttachmentPanel
@@ -747,6 +780,28 @@ export function Editor(props: EditorProps) {
         onSelect={setViewerAttachment}
         onClose={() => setViewerAttachment(null)}
       /></Suspense>}
+      {isPreviewFullscreen && createPortal(
+        <div
+          className="editor-preview-fullscreen"
+          data-editor-theme={editorTheme}
+          style={editorStyle}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview em tela cheia"
+          tabIndex={-1}
+        >
+          <button
+            ref={closeFullscreenButtonRef}
+            type="button"
+            className="icon-button editor-preview-fullscreen-close"
+            aria-label="Fechar Preview em tela cheia"
+            title="Fechar Preview"
+            onClick={() => setIsPreviewFullscreen(false)}
+          ><X size={18} /></button>
+          <div className="editor-preview-fullscreen-scroll">{markdownPreview}</div>
+        </div>,
+        document.body,
+      )}
     </section>
   );
 }
