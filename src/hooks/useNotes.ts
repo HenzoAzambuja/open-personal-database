@@ -93,19 +93,6 @@ export function useNotes() {
     }
   }, []);
 
-  useEffect(() => {
-    if (!selectedNote || !isDirty) return;
-    timerRef.current = window.setTimeout(() => {
-      void saveCurrent().catch(() => undefined);
-    }, 650);
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-  }, [selectedNote, isDirty, saveCurrent]);
-
   const selectNote = useCallback(
     async (id: string) => {
       if (draftRef.current?.id === id) return;
@@ -152,9 +139,13 @@ export function useNotes() {
     draftRef.current = updated;
     versionRef.current += 1;
     dirtyRef.current = true;
-    setSelectedNote(updated);
     setIsDirty(true);
-  }, []);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      void saveCurrent().catch(() => undefined);
+    }, 650);
+  }, [saveCurrent]);
 
   const deleteNote = useCallback(
     async (id: string) => {

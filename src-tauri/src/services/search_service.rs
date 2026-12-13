@@ -76,3 +76,106 @@ pub fn rebuild(db: &AppDatabase) -> Result<(), String> {
     search_repository::rebuild(&connection)
         .map_err(|error| format!("Falha ao reconstruir índice de busca: {error}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{path::PathBuf, sync::Mutex};
+
+    use rusqlite::Connection;
+
+    use super::search;
+    use crate::{database::AppDatabase, models::search::SearchRequest};
+
+    fn database() -> AppDatabase {
+        let mut connection = Connection::open_in_memory().expect("open database");
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("enable foreign keys");
+        AppDatabase::run_migrations(&mut connection).expect("run migrations");
+        connection
+            .execute(
+                "INSERT INTO notes(id, title, updated_at) VALUES
+                 ('first', 'Primeira', '2025-01-10 10:00:00'),
+                 ('second', 'Segunda', '2025-01-10 18:30:00'),
+                 ('third', 'Terceira', '2025-01-11 00:00:00')",
+                [],
+            )
+            .expect("insert notes");
+        AppDatabase {
+            connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
+            path: PathBuf::new(),
+        }
+    }
+
+    fn request() -> SearchRequest {
+        SearchRequest {
+            query: String::new(),
+            folder_id: None,
+            favorite_only: None,
+            tag_id: None,
+            updated_after: None,
+            updated_before: None,
+            project_status: None,
+            project_id: None,
+            task_status: None,
+            task_priority: None,
+            due_before: None,
+            due_after: None,
+            overdue_only: None,
+            limit: None,
+            offset: None,
+        }
+    }
+
+    #[test]
+    fn validates_date_filters_and_clamps_pagination() {
+        let db = database();
+        let mut invalid = request();
+        invalid.updated_before = Some("2025-1-10".to_string());
+        assert!(search(&db, invalid).is_err());
+
+        let mut paged = request();
+        paged.limit = Some(500);
+        paged.offset = Some(2_000_000);
+        let page = search(&db, paged).expect("search with bounded pagination");
+        assert_eq!(page.limit, 100);
+        assert_eq!(page.offset, 1_000_000);
+        assert!(page.items.is_empty());
+    }
+
+    #[test]
+    fn date_filter_returns_rows_on_both_calendar_date_bounds() {
+        let db = database();
+        let mut request = request();
+        request.updated_after = Some("2025-01-10".to_string());
+        request.updated_before = Some("2025-01-10".to_string());
+        let page = search(&db, request).expect("search one inclusive calendar day");
+        let mut ids = page
+            .items
+            .into_iter()
+            .map(|item| item.entity_id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(page.total, 2);
+        assert_eq!(ids, vec!["first", "second"]);
+    }
+
+    #[test]
+    fn applies_query_filter_and_page_offset() {
+        let db = database();
+        let mut first_page = request();
+        first_page.query = "Primeira".to_string();
+        first_page.limit = Some(1);
+        let page = search(&db, first_page).expect("search query");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].entity_id, "first");
+
+        let mut offset_page = request();
+        offset_page.offset = Some(1);
+        let page = search(&db, offset_page).expect("search with offset");
+        assert_eq!(page.total, 3);
+        assert_eq!(page.offset, 1);
+        assert_eq!(page.items.len(), 2);
+    }
+}

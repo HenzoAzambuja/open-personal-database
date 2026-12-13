@@ -2,6 +2,19 @@ import type { Attachment } from "../types/models";
 
 const imageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const textTypes = new Set(["text/plain", "text/markdown", "text/csv", "application/json"]);
+const externalTypes: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+};
 
 export function isSupportedImageMimeType(mimeType: string | null | undefined) {
   return mimeType !== null && mimeType !== undefined && imageTypes.has(mimeType.toLowerCase());
@@ -21,7 +34,7 @@ export function isPreviewText(attachment: Attachment) {
 
 export function canOpenAttachmentExternally(attachment: Attachment) {
   const extension = attachment.filename.split(".").pop()?.toLowerCase();
-  return attachment.mime_type !== "image/svg+xml" && extension !== "svg";
+  return extension !== undefined && externalTypes[extension] === attachment.mime_type;
 }
 
 export function formatFileSize(size: number | null) {

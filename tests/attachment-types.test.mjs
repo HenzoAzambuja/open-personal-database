@@ -21,7 +21,10 @@ test("preview classification allows only supported raster images, PDFs, and text
   assert.equal(isPreviewPdf(attachment("application/pdf")), true);
   assert.equal(isPreviewText(attachment("application/json")), true);
   assert.equal(isPreviewText(attachment("application/vnd.openxmlformats-officedocument.wordprocessingml.document")), false);
-  assert.equal(canOpenAttachmentExternally(attachment("application/pdf")), true);
+  assert.equal(canOpenAttachmentExternally({ ...attachment("application/pdf"), filename: "file.pdf" }), true);
+  assert.equal(canOpenAttachmentExternally({ ...attachment("application/octet-stream"), filename: "file.exe" }), false);
+  assert.equal(canOpenAttachmentExternally({ ...attachment("application/pdf"), filename: "file.html" }), false);
+  assert.equal(canOpenAttachmentExternally({ ...attachment("application/octet-stream"), filename: "file.pdf" }), false);
   assert.equal(canOpenAttachmentExternally(attachment("image/svg+xml")), false);
   assert.equal(canOpenAttachmentExternally({ ...attachment(null), filename: "legacy.SVG" }), false);
 });

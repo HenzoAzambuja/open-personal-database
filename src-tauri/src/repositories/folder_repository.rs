@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::models::folder::Folder;
 
@@ -16,6 +16,23 @@ pub fn list(connection: &Connection) -> rusqlite::Result<Vec<Folder>> {
             })
         })?
         .collect()
+}
+
+pub fn get(connection: &Connection, id: &str) -> rusqlite::Result<Option<Folder>> {
+    connection
+        .query_row(
+            "SELECT id, name, parent_id, created_at FROM folders WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(Folder {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            },
+        )
+        .optional()
 }
 
 pub fn exists(connection: &Connection, id: &str) -> rusqlite::Result<bool> {

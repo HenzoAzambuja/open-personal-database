@@ -69,8 +69,9 @@ pub fn search(
            AND (:favorite_only != 1 OR (s.entity_type = 'note' AND n.is_favorite = 1))
            AND (:tag_id IS NULL OR (s.entity_type = 'note' AND EXISTS (
                 SELECT 1 FROM note_tags nt WHERE nt.note_id = n.id AND nt.tag_id = :tag_id)))
+           -- The UI accepts calendar dates; both bounds include the entire selected day.
            AND (:updated_after IS NULL OR (s.entity_type = 'note' AND n.updated_at >= :updated_after))
-           AND (:updated_before IS NULL OR (s.entity_type = 'note' AND n.updated_at < :updated_before))
+           AND (:updated_before IS NULL OR (s.entity_type = 'note' AND n.updated_at < date(:updated_before, '+1 day')))
            AND (:project_status IS NULL OR (s.entity_type = 'project' AND p.status = :project_status))
            AND (:project_id IS NULL OR (s.entity_type = 'task' AND t.project_id = :project_id))
            AND (:task_status IS NULL OR (s.entity_type = 'task' AND t.status = :task_status))
@@ -112,6 +113,7 @@ pub fn search(
 pub fn rebuild(connection: &Connection) -> rusqlite::Result<()> {
     let transaction = connection.unchecked_transaction()?;
     transaction.execute("DELETE FROM search_index", [])?;
+    transaction.execute("DELETE FROM search_entity_rows", [])?;
     transaction.execute_batch(
         "INSERT INTO search_index(entity_type, entity_id, title, body, metadata)
          SELECT 'note', id, title, content, '' FROM notes
@@ -119,6 +121,11 @@ pub fn rebuild(connection: &Connection) -> rusqlite::Result<()> {
          UNION ALL SELECT 'project', id, name, COALESCE(description, ''), status FROM projects
          UNION ALL SELECT 'task', id, title, COALESCE(description, ''), status || ' ' || priority FROM tasks
          UNION ALL SELECT 'tag', id, name, '', '' FROM tags;",
+    )?;
+    transaction.execute(
+        "INSERT INTO search_entity_rows(entity_type, entity_id, search_rowid)
+         SELECT entity_type, entity_id, rowid FROM search_index",
+        [],
     )?;
     transaction.commit()
 }
@@ -228,6 +235,11 @@ mod tests {
                 [],
             )
             .expect("insert note");
+        assert_eq!(connection.query_row(
+            "SELECT COUNT(*) FROM search_entity_rows WHERE entity_type = 'note' AND entity_id = 'note'",
+            [],
+            |row| row.get::<_, i64>(0),
+        ).expect("mapping created"), 1);
         assert_eq!(find(&connection, "primeiro"), vec!["note"]);
         connection
             .execute("UPDATE notes SET title = 'segundo' WHERE id = 'note'", [])
@@ -238,6 +250,11 @@ mod tests {
             .execute("DELETE FROM notes WHERE id = 'note'", [])
             .expect("delete note");
         assert!(find(&connection, "segundo").is_empty());
+        assert_eq!(connection.query_row(
+            "SELECT COUNT(*) FROM search_entity_rows WHERE entity_type = 'note' AND entity_id = 'note'",
+            [],
+            |row| row.get::<_, i64>(0),
+        ).expect("mapping removed"), 0);
     }
 
     #[test]
@@ -336,5 +353,57 @@ mod tests {
         assert_eq!(items[0].entity_id, "late");
         assert_eq!(items[0].project_name.as_deref(), Some("Projeto"));
         assert_eq!(items[0].is_overdue, Some(true));
+    }
+
+    #[test]
+    fn updated_date_bounds_include_the_full_boundary_days() {
+        let connection = connection();
+        connection
+            .execute(
+                "INSERT INTO notes(id, title, updated_at) VALUES
+                 ('before', 'Antes', '2025-01-09 23:59:59'),
+                 ('start', 'Inicio do limite', '2025-01-10 00:00:00'),
+                 ('end', 'Fim do limite', '2025-01-12 23:59:59'),
+                 ('after', 'Depois', '2025-01-13 00:00:00')",
+                [],
+            )
+            .expect("insert notes with timestamp boundaries");
+        let mut request = request("");
+        request.updated_after = Some("2025-01-10".to_string());
+        request.updated_before = Some("2025-01-12".to_string());
+
+        let (items, total) =
+            search(&connection, &request, None, 30, 0).expect("search inclusive date bounds");
+        let mut ids = items
+            .into_iter()
+            .map(|item| item.entity_id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(total, 2);
+        assert_eq!(ids, vec!["end", "start"]);
+    }
+
+    #[test]
+    fn updated_date_filter_excludes_entities_without_note_timestamps() {
+        let connection = connection();
+        connection
+            .execute(
+                "INSERT INTO projects(id, name) VALUES ('project', 'Projeto')",
+                [],
+            )
+            .expect("insert project");
+        connection
+            .execute(
+                "INSERT INTO notes(id, title, updated_at) VALUES ('note', 'Nota', '2025-01-10 12:30:00')",
+                [],
+            )
+            .expect("insert note");
+        let mut request = request("");
+        request.updated_before = Some("2025-01-10".to_string());
+
+        let (items, total) =
+            search(&connection, &request, None, 30, 0).expect("search with date filter");
+        assert_eq!(total, 1);
+        assert_eq!(items[0].entity_id, "note");
     }
 }

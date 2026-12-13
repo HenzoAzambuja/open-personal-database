@@ -15,7 +15,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::database::AppDatabase;
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
-const CURRENT_SCHEMA_VERSION: i32 = 6;
+const CURRENT_SCHEMA_VERSION: i32 = 7;
 const MIN_SUPPORTED_SCHEMA_VERSION: i32 = 2;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -89,6 +89,7 @@ impl Drop for WorkDirectory {
 }
 
 pub fn export(db: &AppDatabase, requested_path: &str) -> Result<BackupOperationResult, String> {
+    let _operations = db.lock_operations()?;
     let destination = validate_export_path(requested_path)?;
     let data_dir = data_directory(db)?;
     let work = WorkDirectory::create(&data_dir)?;
@@ -121,6 +122,7 @@ pub fn inspect(db: &AppDatabase, requested_path: &str) -> Result<BackupInfo, Str
 }
 
 pub fn restore(db: &AppDatabase, requested_path: &str) -> Result<BackupOperationResult, String> {
+    let _operations = db.lock_operations()?;
     let archive_path = validate_import_path(requested_path)?;
     let data_dir = data_directory(db)?;
     let mut work = WorkDirectory::create(&data_dir)?;
@@ -130,7 +132,11 @@ pub fn restore(db: &AppDatabase, requested_path: &str) -> Result<BackupOperation
     let info = extract_and_validate(&archive_path, &incoming)?;
 
     let database_snapshot = work.path().join("previous-database.sqlite");
-    snapshot_database(db, &database_snapshot)?;
+    let mut live_connection = db
+        .connection
+        .lock()
+        .map_err(|error| format!("Falha ao bloquear o banco durante restore: {error}"))?;
+    snapshot_connection(&live_connection, &database_snapshot)?;
 
     let backup_dir = data_dir.join("backups");
     create_managed_directory(&data_dir, &backup_dir)?;
@@ -181,9 +187,10 @@ pub fn restore(db: &AppDatabase, requested_path: &str) -> Result<BackupOperation
         };
     }
 
-    let database_restore = replace_database(db, &incoming.join("database.sqlite"));
+    let database_restore =
+        replace_database(&incoming.join("database.sqlite"), &mut live_connection);
     if let Err(error) = database_restore {
-        let database_rollback = replace_database(db, &database_snapshot);
+        let database_rollback = replace_database(&database_snapshot, &mut live_connection);
         let attachment_rollback = restore_previous_attachments(
             &live_attachments,
             &previous_attachments,
@@ -337,16 +344,12 @@ fn snapshot_connection(source: &Connection, destination: &Path) -> Result<(), St
     Ok(())
 }
 
-fn replace_database(db: &AppDatabase, source_path: &Path) -> Result<(), String> {
+fn replace_database(source_path: &Path, target: &mut Connection) -> Result<(), String> {
     let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| format!("Falha ao abrir banco validado para restauração: {error}"))?;
-    let mut target = db
-        .connection
-        .lock()
-        .map_err(|error| format!("Falha ao bloquear banco para restauração: {error}"))?;
-    replace_database_connection(&source, &mut target)?;
-    crate::repositories::search_repository::rebuild(&target)
-        .map_err(|error| format!("Falha ao reconstruir o índice após restauração: {error}"))
+        .map_err(|error| format!("Falha ao abrir banco validado para restore: {error}"))?;
+    replace_database_connection(&source, target)?;
+    crate::repositories::search_repository::rebuild(target)
+        .map_err(|error| format!("Falha ao reconstruir o indice apos restore: {error}"))
 }
 
 fn replace_database_connection(source: &Connection, target: &mut Connection) -> Result<(), String> {
@@ -743,8 +746,16 @@ fn extract_and_validate(archive_path: &Path, destination: &Path) -> Result<Backu
 }
 
 fn upgrade_backup_database(database_path: &Path, expected_version: i32) -> Result<(), String> {
-    let mut connection = Connection::open(database_path)
-        .map_err(|error| format!("Falha ao preparar migração do banco do backup: {error}"))?;
+    let mut connection = Connection::open_with_flags(
+        database_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("Falha ao preparar migração do banco do backup: {error}"))?;
+    connection
+        .pragma_update(None, "foreign_keys", "ON")
+        .map_err(|error| {
+            format!("Falha ao habilitar integridade referencial no backup: {error}")
+        })?;
     let actual_version = connection
         .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
         .map_err(|error| format!("Falha ao consultar versão do banco do backup: {error}"))?;
@@ -757,11 +768,202 @@ fn upgrade_backup_database(database_path: &Path, expected_version: i32) -> Resul
         ));
     }
 
+    validate_database_before_migration(&connection, actual_version)?;
+
     if actual_version < CURRENT_SCHEMA_VERSION {
         AppDatabase::run_migrations(&mut connection)
             .map_err(|error| format!("Falha ao migrar banco do backup: {error}"))?;
     }
     Ok(())
+}
+
+fn validate_database_before_migration(
+    connection: &Connection,
+    schema_version: i32,
+) -> Result<(), String> {
+    let integrity: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|error| format!("Falha ao verificar banco antes da migration: {error}"))?;
+    if integrity != "ok" {
+        return Err(format!("O banco do backup estÃ¡ corrompido: {integrity}"));
+    }
+
+    let required_tables: &[&str] = match schema_version {
+        2 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+        ],
+        3 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+            "recent_notes",
+        ],
+        4 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+            "recent_notes",
+            "tasks",
+        ],
+        5 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+            "recent_notes",
+            "tasks",
+            "search_index",
+            "search_index_content",
+            "search_index_data",
+            "search_index_idx",
+            "search_index_docsize",
+            "search_index_config",
+        ],
+        6 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+            "recent_notes",
+            "tasks",
+            "note_links",
+            "search_index",
+            "search_index_content",
+            "search_index_data",
+            "search_index_idx",
+            "search_index_docsize",
+            "search_index_config",
+        ],
+        7 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+            "recent_notes",
+            "tasks",
+            "note_links",
+            "search_index",
+            "search_index_content",
+            "search_index_data",
+            "search_index_idx",
+            "search_index_docsize",
+            "search_index_config",
+            "search_entity_rows",
+        ],
+        _ => return Err("A versÃ£o do esquema do backup nÃ£o Ã© suportada.".to_string()),
+    };
+    let actual_tables = sqlite_object_names(connection, "table")?;
+    for table in required_tables {
+        if !actual_tables.contains(*table) {
+            return Err(format!(
+                "O banco do backup nÃ£o contÃ©m a tabela esperada: {table}."
+            ));
+        }
+    }
+    if actual_tables
+        .iter()
+        .any(|table| !required_tables.contains(&table.as_str()))
+    {
+        return Err(
+            "O banco do backup contÃ©m tabelas inesperadas para a versÃ£o declarada.".to_string(),
+        );
+    }
+
+    if schema_version >= 5 {
+        let required_triggers = [
+            "search_notes_insert",
+            "search_notes_update",
+            "search_notes_delete",
+            "search_folders_insert",
+            "search_folders_update",
+            "search_folders_delete",
+            "search_projects_insert",
+            "search_projects_update",
+            "search_projects_delete",
+            "search_tasks_insert",
+            "search_tasks_update",
+            "search_tasks_delete",
+            "search_tags_insert",
+            "search_tags_update",
+            "search_tags_delete",
+        ];
+        let actual_triggers = sqlite_object_names(connection, "trigger")?;
+        for trigger in required_triggers {
+            if !actual_triggers.contains(trigger) {
+                return Err(format!(
+                    "O banco do backup nÃ£o contÃ©m o trigger esperado: {trigger}."
+                ));
+            }
+        }
+        if actual_triggers.len() != required_triggers.len() {
+            return Err(
+                "O banco do backup contÃ©m triggers inesperados para a versÃ£o declarada."
+                    .to_string(),
+            );
+        }
+    }
+
+    let mut foreign_keys = connection
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(|error| format!("Falha ao preparar verificaÃ§Ã£o referencial: {error}"))?;
+    if foreign_keys
+        .query([])
+        .map_err(|error| format!("Falha ao verificar referÃªncias do banco: {error}"))?
+        .next()
+        .map_err(|error| format!("Falha ao ler referÃªncias do banco: {error}"))?
+        .is_some()
+    {
+        return Err(
+            "O banco do backup contÃ©m referÃªncias inconsistentes antes da migration.".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn sqlite_object_names(
+    connection: &Connection,
+    object_type: &str,
+) -> Result<HashSet<String>, String> {
+    let query = match object_type {
+        "table" => {
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        }
+        "trigger" => {
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%'"
+        }
+        _ => return Err("Tipo de objeto SQLite invÃ¡lido.".to_string()),
+    };
+    let mut statement = connection
+        .prepare(query)
+        .map_err(|error| format!("Falha ao inspecionar estrutura do banco: {error}"))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| format!("Falha ao consultar estrutura do banco: {error}"))?;
+    rows.collect::<rusqlite::Result<HashSet<_>>>()
+        .map_err(|error| format!("Falha ao ler estrutura do banco: {error}"))
 }
 
 fn validate_database(
@@ -788,6 +990,29 @@ fn validate_database(
         return Err("A versão real do esquema do banco não corresponde ao manifesto.".to_string());
     }
     validate_schema_objects(&connection)?;
+
+    let (search_rows, mapped_rows, has_unmapped_row): (i64, i64, bool) = connection
+        .query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM search_index),
+                (SELECT COUNT(*) FROM search_entity_rows),
+                EXISTS(
+                    SELECT 1 FROM search_index s
+                    LEFT JOIN search_entity_rows r
+                      ON r.search_rowid = s.rowid
+                     AND r.entity_type = s.entity_type
+                     AND r.entity_id = s.entity_id
+                    WHERE r.search_rowid IS NULL
+                )",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| format!("Falha ao verificar mapeamento do indice de busca: {error}"))?;
+    if search_rows != mapped_rows || has_unmapped_row {
+        return Err(
+            "O indice FTS5 e seu mapeamento de entidades estao inconsistentes.".to_string(),
+        );
+    }
 
     let mut foreign_keys = connection
         .prepare("PRAGMA foreign_key_check")
@@ -855,6 +1080,7 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "search_index_idx",
         "search_index_docsize",
         "search_index_config",
+        "search_entity_rows",
     ]
     .into_iter()
     .collect();
@@ -992,7 +1218,7 @@ mod tests {
 
     use super::{
         CURRENT_SCHEMA_VERSION, MIN_SUPPORTED_SCHEMA_VERSION, export, inspect, restore,
-        validate_attachment_name,
+        sqlite_object_names, upgrade_backup_database, validate_attachment_name,
     };
     use crate::database::AppDatabase;
 
@@ -1020,9 +1246,17 @@ mod tests {
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .expect("enable foreign keys");
+        let journal_mode: String = connection
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .expect("enable WAL");
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        connection
+            .pragma_update(None, "synchronous", "NORMAL")
+            .expect("set normal synchronous mode");
         AppDatabase::run_migrations(&mut connection).expect("run migrations");
         AppDatabase {
             connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
             path: database_path,
         }
     }
@@ -1035,6 +1269,52 @@ mod tests {
         assert!(validate_attachment_name("C:outside.txt").is_err());
         assert!(validate_attachment_name("CON.txt").is_err());
         assert!(validate_attachment_name("LPT1").is_err());
+    }
+
+    #[test]
+    fn corrupt_backup_database_is_rejected_before_migrations() {
+        let directory = TestDirectory::create();
+        let database_path = directory.0.join("corrupt.sqlite3");
+        fs::write(&database_path, b"not a sqlite database").expect("write corrupt database");
+        assert!(upgrade_backup_database(&database_path, MIN_SUPPORTED_SCHEMA_VERSION).is_err());
+    }
+
+    #[test]
+    fn backup_with_incompatible_user_version_is_rejected_before_migrations() {
+        let directory = TestDirectory::create();
+        let database_path = directory.0.join("future.sqlite3");
+        let connection = Connection::open(&database_path).expect("create database");
+        connection
+            .pragma_update(None, "user_version", 99)
+            .expect("set future version");
+        drop(connection);
+        assert!(upgrade_backup_database(&database_path, MIN_SUPPORTED_SCHEMA_VERSION).is_err());
+    }
+
+    #[test]
+    fn backup_with_unexpected_schema_table_is_rejected_before_migrations() {
+        let directory = TestDirectory::create();
+        let database_path = directory.0.join("unexpected.sqlite3");
+        let connection = Connection::open(&database_path).expect("create database");
+        connection
+            .execute_batch(include_str!("../../migrations/001_initial.sql"))
+            .expect("base schema");
+        connection
+            .execute_batch(include_str!("../../migrations/002_query_indexes.sql"))
+            .expect("indexes");
+        connection
+            .execute_batch("CREATE TABLE unexpected_data (value TEXT);")
+            .expect("unexpected table");
+        connection
+            .pragma_update(None, "user_version", 2)
+            .expect("set version");
+        drop(connection);
+        assert!(upgrade_backup_database(&database_path, 2).is_err());
+        let connection = Connection::open(&database_path).expect("reopen database");
+        let version = connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+            .expect("read version");
+        assert_eq!(version, 2);
     }
 
     #[test]
@@ -1076,6 +1356,118 @@ mod tests {
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
         assert!(recent_table_exists);
         assert!(tasks_table_exists);
+    }
+
+    #[test]
+    fn schema_v6_backup_is_validated_then_migrated_to_current_schema() {
+        let directory = TestDirectory::create();
+        let database_path = directory.0.join("schema-v6.sqlite3");
+        let connection = Connection::open(&database_path).expect("create schema v6 database");
+        for migration in [
+            include_str!("../../migrations/001_initial.sql"),
+            include_str!("../../migrations/002_query_indexes.sql"),
+            include_str!("../../migrations/003_recent_notes.sql"),
+            include_str!("../../migrations/004_tasks.sql"),
+            include_str!("../../migrations/005_search_fts.sql"),
+            include_str!("../../migrations/006_note_links.sql"),
+        ] {
+            connection
+                .execute_batch(migration)
+                .expect("apply legacy migration");
+        }
+        connection
+            .pragma_update(None, "user_version", 6)
+            .expect("set schema version");
+        drop(connection);
+
+        upgrade_backup_database(&database_path, 6).expect("upgrade schema v6 backup");
+        let connection = Connection::open(&database_path).expect("open upgraded backup");
+        let version = connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+            .expect("read current schema version");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert!(
+            sqlite_object_names(&connection, "table")
+                .expect("read tables")
+                .contains("search_entity_rows")
+        );
+    }
+
+    #[test]
+    fn migration_failure_in_restore_keeps_live_database_and_attachments_unchanged() {
+        let directory = TestDirectory::create();
+        let live_dir = directory.0.join("live-data");
+        fs::create_dir_all(live_dir.join("attachments")).expect("create live attachments");
+        let live_database = test_database(&live_dir);
+        {
+            let connection = live_database.connection.lock().expect("lock live database");
+            connection.execute(
+                "INSERT INTO notes(id, title, content) VALUES ('live-note', 'Preserved', 'live')",
+                [],
+            ).expect("insert live note");
+        }
+        let sentinel_path = live_dir.join("attachments/sentinel.txt");
+        fs::write(&sentinel_path, b"preserved attachment directory").expect("write sentinel");
+
+        let incoming_database_path = directory.0.join("incoming-v2.sqlite3");
+        let incoming = Connection::open(&incoming_database_path).expect("create incoming database");
+        incoming
+            .execute_batch(include_str!("../../migrations/001_initial.sql"))
+            .expect("apply schema 1");
+        incoming
+            .execute_batch(include_str!("../../migrations/002_query_indexes.sql"))
+            .expect("apply schema 2");
+        incoming
+            .execute_batch(
+                "CREATE TRIGGER search_notes_insert AFTER INSERT ON notes BEGIN SELECT 1; END;",
+            )
+            .expect("create migration conflict");
+        incoming
+            .pragma_update(None, "user_version", 2)
+            .expect("set schema v2");
+        drop(incoming);
+
+        let backup_path = directory.0.join("migration-failure.opd");
+        let manifest = serde_json::json!({
+            "format_version": 1,
+            "created_at": "2026-12-01T12:00:00Z",
+            "application_version": "0.1.0",
+            "database_schema_version": 2,
+            "attachment_count": 0
+        })
+        .to_string();
+        let mut archive = ZipWriter::new(File::create(&backup_path).expect("create archive"));
+        archive
+            .start_file("manifest.json", SimpleFileOptions::default())
+            .expect("write manifest entry");
+        archive
+            .write_all(manifest.as_bytes())
+            .expect("write manifest");
+        archive
+            .start_file("database.sqlite", SimpleFileOptions::default())
+            .expect("write database entry");
+        archive
+            .write_all(&fs::read(&incoming_database_path).expect("read incoming database"))
+            .expect("write incoming database");
+        archive.finish().expect("finish archive");
+
+        assert!(restore(&live_database, backup_path.to_str().expect("backup path")).is_err());
+        let connection = live_database
+            .connection
+            .lock()
+            .expect("lock live database after failure");
+        let title: String = connection
+            .query_row(
+                "SELECT title FROM notes WHERE id = 'live-note'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read preserved note");
+        assert_eq!(title, "Preserved");
+        assert_eq!(
+            fs::read(sentinel_path).expect("read preserved attachment sentinel"),
+            b"preserved attachment directory"
+        );
     }
 
     #[test]

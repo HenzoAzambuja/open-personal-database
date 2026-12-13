@@ -61,17 +61,6 @@ fn parse_wiki_links(content: &str) -> Vec<ParsedWikiLink> {
     links
 }
 
-fn title_index(notes: &[Note]) -> HashMap<String, Vec<String>> {
-    let mut titles = HashMap::<String, Vec<String>>::new();
-    for note in notes {
-        let key = normalize_title(&note.title);
-        if !key.is_empty() {
-            titles.entry(key).or_default().push(note.id.clone());
-        }
-    }
-    titles
-}
-
 fn title_index_from_connection(
     connection: &Connection,
 ) -> rusqlite::Result<HashMap<String, Vec<String>>> {
@@ -128,9 +117,12 @@ pub fn backlinks(
 ) -> rusqlite::Result<Vec<Note>> {
     let titles = title_index_from_connection(connection)?;
     let mut mappings = HashMap::<(String, String, i64), Option<String>>::new();
-    let mut statement = connection
-        .prepare("SELECT source_note_id, target_key, occurrence, target_note_id FROM note_links")?;
-    let rows = statement.query_map([], |row| {
+    let normalized_target_title = normalize_title(target_title);
+    let mut statement = connection.prepare(
+        "SELECT source_note_id, target_key, occurrence, target_note_id FROM note_links
+         WHERE target_note_id = ?1 OR target_key = ?2",
+    )?;
+    let rows = statement.query_map(params![target_id, normalized_target_title], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -143,7 +135,6 @@ pub fn backlinks(
         mappings.insert((source_id, key, occurrence), destination_id);
     }
 
-    let normalized_target_title = normalize_title(target_title);
     let mut statement = connection.prepare(
         "SELECT id, folder_id, title, content, is_favorite, created_at, updated_at
          FROM notes
@@ -253,8 +244,7 @@ pub fn sync_title_links(
 }
 
 pub fn resolve_unmapped_title_links(connection: &Connection) -> rusqlite::Result<()> {
-    let notes = list(connection)?;
-    let titles = title_index(&notes);
+    let titles = title_index_from_connection(connection)?;
     let mut mapped = HashSet::<(String, String, i64)>::new();
     let mut statement =
         connection.prepare("SELECT source_note_id, target_key, occurrence FROM note_links")?;
@@ -263,7 +253,14 @@ pub fn resolve_unmapped_title_links(connection: &Connection) -> rusqlite::Result
         mapped.insert(row?);
     }
 
-    for source in notes {
+    let mut statement = connection.prepare(
+        "SELECT id, folder_id, title, content, is_favorite, created_at, updated_at
+         FROM notes WHERE instr(content, '[[') > 0",
+    )?;
+    let candidates = statement
+        .query_map([], map_note)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for source in candidates {
         for link in parse_wiki_links(&source.content) {
             let Some(key) = link.target_key else {
                 continue;

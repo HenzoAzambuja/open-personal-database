@@ -112,12 +112,11 @@ pub fn list_by_status(
     } else {
         "ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, t.updated_at DESC"
     };
-    let limit_clause = limit
-        .map(|value| format!("LIMIT {value}"))
-        .unwrap_or_default();
-    let sql = format!("{TASK_SELECT} WHERE t.status = ?1 {order} {limit_clause}");
+    let sql = format!("{TASK_SELECT} WHERE t.status = ?1 {order} LIMIT ?2");
     let mut statement = connection.prepare(&sql)?;
-    statement.query_map([status], map_task)?.collect()
+    statement
+        .query_map(params![status, limit.unwrap_or(-1)], map_task)?
+        .collect()
 }
 
 pub fn update(

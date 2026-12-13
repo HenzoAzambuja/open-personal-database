@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
 import { Editor } from "../src/components/editor/Editor";
 import { attachmentService } from "../src/services/attachmentService";
 import { DEFAULT_PREFERENCES } from "../src/lib/preferences";
@@ -12,7 +11,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
-  openPath: vi.fn().mockResolvedValue(undefined),
   openUrl: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -23,7 +21,7 @@ vi.mock("../src/services/attachmentService", () => ({
     addDroppedPath: vi.fn(),
     get: vi.fn(),
     delete: vi.fn(),
-    managedPath: vi.fn(),
+    openExternally: vi.fn().mockResolvedValue(undefined),
     export: vi.fn(),
   },
 }));
@@ -337,10 +335,15 @@ describe("toolbar and Markdown preview", () => {
 
     fireEvent.click(checkboxes[2]);
     expect(onChange).toHaveBeenNthCalledWith(1, { content: content.replace("[x] Second", "[ ] Second") });
-    fireEvent.click(checkboxes[4]);
-    expect(onChange).toHaveBeenNthCalledWith(2, { content: content.replace("[ ] Fourth", "[x] Fourth") });
-    fireEvent.click(checkboxes[0]);
-    expect(onChange).toHaveBeenNthCalledWith(3, { content: content.replace("[ ] Outside table", "[x] Outside table") });
+    const afterSecond = content.replace("[x] Second", "[ ] Second");
+    fireEvent.click(container.querySelectorAll<HTMLInputElement>("input[data-task-index]")[4]);
+    expect(onChange).toHaveBeenNthCalledWith(2, {
+      content: afterSecond.replace("[ ] Fourth", "[x] Fourth"),
+    });
+    fireEvent.click(container.querySelectorAll<HTMLInputElement>("input[data-task-index]")[0]);
+    expect(onChange).toHaveBeenNthCalledWith(3, {
+      content: afterSecond.replace("[ ] Fourth", "[x] Fourth").replace("[ ] Outside table", "[x] Outside table"),
+    });
   });
 
   it("collapses attachments without losing items or upload, view, open, export, and delete actions", async () => {
@@ -363,7 +366,7 @@ describe("toolbar and Markdown preview", () => {
       attachment,
       bytes: Array.from(new TextEncoder().encode("Preview content")),
     });
-    vi.mocked(attachmentService.managedPath).mockResolvedValueOnce(attachment.file_path);
+    vi.mocked(attachmentService.openExternally).mockResolvedValueOnce(undefined);
     vi.mocked(attachmentService.export).mockResolvedValueOnce(undefined);
     vi.mocked(attachmentService.delete).mockResolvedValueOnce(undefined);
     const { container } = renderEditor();
@@ -392,7 +395,7 @@ describe("toolbar and Markdown preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Fechar visualizador" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Abrir proof.txt externamente" }));
-    await waitFor(() => expect(openPath).toHaveBeenCalledWith(attachment.file_path));
+    await waitFor(() => expect(attachmentService.openExternally).toHaveBeenCalledWith(attachment.id));
     fireEvent.click(screen.getByRole("button", { name: "Exportar proof.txt" }));
     await waitFor(() => expect(attachmentService.export).toHaveBeenCalledWith(attachment.id, "C:/exports/proof.txt"));
 

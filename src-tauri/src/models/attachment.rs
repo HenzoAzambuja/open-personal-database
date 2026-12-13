@@ -10,9 +10,3 @@ pub struct Attachment {
     pub size_bytes: Option<i64>,
     pub created_at: String,
 }
-
-#[derive(Debug, Serialize)]
-pub struct AttachmentData {
-    pub attachment: Attachment,
-    pub bytes: Vec<u8>,
-}

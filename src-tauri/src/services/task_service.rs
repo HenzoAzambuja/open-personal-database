@@ -234,6 +234,7 @@ mod tests {
         AppDatabase::run_migrations(&mut connection).expect("run migrations");
         AppDatabase {
             connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
             path: PathBuf::new(),
         }
     }

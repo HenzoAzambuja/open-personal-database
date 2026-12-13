@@ -230,39 +230,217 @@ pub fn set_favorite(db: &AppDatabase, id: &str, favorite: bool) -> Result<(), St
 }
 
 pub fn delete(db: &AppDatabase, id: &str) -> Result<(), String> {
-    let attachments = {
+    let _operations = db.lock_operations()?;
+    let (attachments, note_exists) = {
         let connection = db.connection.lock().map_err(|error| error.to_string())?;
-        attachment_repository::list(&connection, id)
-            .map_err(|error| format!("Falha ao localizar anexos da nota: {error}"))?
+        (
+            attachment_repository::list(&connection, id)
+                .map_err(|error| format!("Falha ao localizar anexos da nota: {error}"))?,
+            note_repository::get(&connection, id)
+                .map_err(|error| format!("Falha ao localizar nota: {error}"))?
+                .is_some(),
+        )
     };
-    for attachment in attachments {
-        attachment_service::delete(db, &attachment.id)?;
+    if !note_exists {
+        return Err("A nota solicitada nao existe.".to_string());
     }
-    let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    if !note_repository::delete(&transaction, id)
-        .map_err(|error| format!("Falha ao excluir nota: {error}"))?
-    {
-        return Err("A nota solicitada não existe.".to_string());
+
+    let staging_dir = if attachments.is_empty() {
+        None
+    } else {
+        let data_dir = db
+            .path
+            .parent()
+            .ok_or_else(|| "Diretorio de dados invalido.".to_string())?;
+        let path = data_dir.join(format!(".opd-note-delete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)
+            .map_err(|error| format!("Falha ao criar staging de exclusao: {error}"))?;
+        Some(path)
+    };
+    let mut staged_files = Vec::new();
+    for attachment in &attachments {
+        let original = attachment_service::path_for_record(db, &attachment.file_path)?;
+        let staged = staging_dir
+            .as_ref()
+            .ok_or_else(|| "Staging de anexo nao foi preparado.".to_string())?
+            .join(&attachment.id);
+        match std::fs::rename(&original, &staged) {
+            Ok(()) => staged_files.push((original, staged)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let rollback = restore_staged_files(&staged_files);
+                if rollback.is_ok() {
+                    if let Some(staging_dir) = &staging_dir {
+                        let _ = std::fs::remove_dir(staging_dir);
+                    }
+                }
+                return match rollback {
+                    Ok(()) => Err(format!("Falha ao preparar exclusao do anexo: {error}")),
+                    Err(rollback_error) => Err(format!(
+                        "Falha ao preparar exclusao: {error}; staging preservado em {}: {rollback_error}",
+                        staging_dir
+                            .as_ref()
+                            .map_or_else(String::new, |path| path.display().to_string())
+                    )),
+                };
+            }
+        }
     }
-    note_repository::resolve_unmapped_title_links(&transaction)
-        .map_err(|error| format!("Falha ao atualizar referências após exclusão: {error}"))?;
-    transaction
-        .commit()
-        .map_err(|error| format!("Falha ao confirmar a exclusão da nota: {error}"))?;
+
+    let delete_result = (|| {
+        let mut connection = db.connection.lock().map_err(|error| error.to_string())?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        if !note_repository::delete(&transaction, id)
+            .map_err(|error| format!("Falha ao excluir nota: {error}"))?
+        {
+            return Err("A nota solicitada nao existe mais.".to_string());
+        }
+        note_repository::resolve_unmapped_title_links(&transaction)
+            .map_err(|error| format!("Falha ao atualizar referencias: {error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("Falha ao confirmar exclusao: {error}"))
+    })();
+    if let Err(error) = delete_result {
+        let rollback = restore_staged_files(&staged_files);
+        if rollback.is_ok() {
+            if let Some(staging_dir) = &staging_dir {
+                std::fs::remove_dir(staging_dir).map_err(|cleanup_error| {
+                    format!(
+                        "{error}; staging preservado em {}: {cleanup_error}",
+                        staging_dir.display()
+                    )
+                })?;
+            }
+            return Err(error);
+        }
+        let rollback_error = rollback
+            .err()
+            .unwrap_or_else(|| "erro desconhecido".to_string());
+        return Err(format!(
+            "{error}; falha ao restaurar anexos do staging {}: {rollback_error}",
+            staging_dir
+                .as_ref()
+                .map_or_else(String::new, |path| path.display().to_string())
+        ));
+    }
+
+    for (_, staged) in &staged_files {
+        std::fs::remove_file(staged).map_err(|error| {
+            format!(
+                "Nota excluida, mas falhou a limpeza segura do staging em {}: {error}",
+                staged.display()
+            )
+        })?;
+    }
+    if let Some(staging_dir) = &staging_dir {
+        std::fs::remove_dir(staging_dir)
+            .map_err(|error| format!("Nota excluida, mas falhou a limpeza do staging: {error}"))?;
+    }
+    Ok(())
+}
+
+fn restore_staged_files(files: &[(std::path::PathBuf, std::path::PathBuf)]) -> Result<(), String> {
+    for (original, staged) in files.iter().rev() {
+        if let Some(parent) = original.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Falha ao preparar restauracao de anexo: {error}"))?;
+        }
+        let mut source = std::fs::File::open(staged)
+            .map_err(|error| format!("Falha ao abrir anexo em staging: {error}"))?;
+        let mut destination = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(original)
+            .map_err(|error| {
+                format!("Falha ao restaurar sem sobrescrever arquivo existente: {error}")
+            })?;
+        if let Err(error) = std::io::copy(&mut source, &mut destination) {
+            drop(destination);
+            let _ = std::fs::remove_file(original);
+            return Err(format!("Falha ao copiar anexo de staging: {error}"));
+        }
+        drop(destination);
+        std::fs::remove_file(staged).map_err(|error| {
+            format!("Anexo restaurado, mas falhou a limpeza do staging: {error}")
+        })?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{fs, sync::Mutex};
 
     use rusqlite::Connection;
 
     use super::{backlinks, create, delete, get, link_resolutions, update};
     use crate::{database::AppDatabase, repositories::note_repository};
+
+    #[test]
+    fn deleting_note_stages_attachments_and_restores_them_when_sqlite_fails() {
+        let directory =
+            std::env::temp_dir().join(format!("opd-note-delete-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).expect("create test directory");
+        let database_path = directory.join("opd.sqlite3");
+        let mut connection = Connection::open(&database_path).expect("open test database");
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("foreign keys");
+        AppDatabase::run_migrations(&mut connection).expect("run migrations");
+        note_repository::create(&connection, "note-delete", None, "Delete", "")
+            .expect("create note");
+        let database = AppDatabase {
+            connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
+            path: database_path,
+        };
+        let attachment = crate::services::attachment_service::add(
+            &database,
+            "note-delete",
+            "note.txt",
+            Some("text/plain"),
+            b"attachment",
+        )
+        .expect("create attachment");
+        let file_path = directory.join(&attachment.file_path);
+
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection.execute_batch(
+                "CREATE TRIGGER fail_note_delete BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'forced failure'); END;",
+            ).expect("create failure trigger");
+        }
+        assert!(delete(&database, "note-delete").is_err());
+        assert_eq!(
+            fs::read(&file_path).expect("restored attachment"),
+            b"attachment"
+        );
+        assert_eq!(
+            crate::services::attachment_service::list(&database, "note-delete")
+                .expect("list attachments")
+                .len(),
+            1
+        );
+
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute_batch("DROP TRIGGER fail_note_delete;")
+                .expect("remove failure trigger");
+        }
+        delete(&database, "note-delete").expect("delete note");
+        assert!(!file_path.exists());
+        assert!(
+            crate::services::attachment_service::list(&database, "note-delete")
+                .expect("list attachments")
+                .is_empty()
+        );
+        drop(database);
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
 
     #[test]
     fn opening_a_note_records_it_in_recent_notes() {
@@ -280,6 +458,7 @@ mod tests {
             .expect("create note");
         let database = AppDatabase {
             connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
             path: std::path::PathBuf::new(),
         };
 
@@ -303,6 +482,7 @@ mod tests {
         AppDatabase::run_migrations(&mut connection).expect("run migrations");
         let database = AppDatabase {
             connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
             path: std::path::PathBuf::new(),
         };
 

@@ -6,9 +6,7 @@ use std::{
 };
 
 use crate::{
-    database::AppDatabase,
-    models::attachment::{Attachment, AttachmentData},
-    repositories::attachment_repository,
+    database::AppDatabase, models::attachment::Attachment, repositories::attachment_repository,
 };
 use uuid::Uuid;
 
@@ -22,7 +20,7 @@ fn attachment_root(db: &AppDatabase) -> Result<PathBuf, String> {
     Ok(data_dir.join("attachments"))
 }
 
-fn path_for_record(db: &AppDatabase, stored_path: &str) -> Result<PathBuf, String> {
+pub(crate) fn path_for_record(db: &AppDatabase, stored_path: &str) -> Result<PathBuf, String> {
     let mut components = Path::new(stored_path).components();
     let first = components.next();
     let second = components.next();
@@ -59,6 +57,90 @@ fn path_for_record(db: &AppDatabase, stored_path: &str) -> Result<PathBuf, Strin
         }
     }
     Ok(path)
+}
+
+pub(crate) fn recover_note_deletion_staging(db: &AppDatabase) -> Result<(), String> {
+    let data_dir = db
+        .path
+        .parent()
+        .ok_or_else(|| "DiretÃ³rio de dados da aplicaÃ§Ã£o invÃ¡lido.".to_string())?;
+    for entry in fs::read_dir(data_dir)
+        .map_err(|error| format!("Falha ao verificar exclusÃµes pendentes: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("Falha ao ler staging pendente: {error}"))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(".opd-note-delete-") {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|error| format!("Falha ao verificar staging pendente: {error}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("Staging de exclusÃ£o invÃ¡lido; dados preservados.".to_string());
+        }
+        for staged_entry in fs::read_dir(entry.path())
+            .map_err(|error| format!("Falha ao listar staging pendente: {error}"))?
+        {
+            let staged_entry = staged_entry
+                .map_err(|error| format!("Falha ao ler arquivo em staging: {error}"))?;
+            let staged_metadata = fs::symlink_metadata(staged_entry.path())
+                .map_err(|error| format!("Falha ao verificar arquivo em staging: {error}"))?;
+            let attachment_id = staged_entry
+                .file_name()
+                .to_str()
+                .ok_or_else(|| {
+                    "Identificador invÃ¡lido em staging; dados preservados.".to_string()
+                })?
+                .to_string();
+            if staged_metadata.file_type().is_symlink() || !staged_metadata.is_file() {
+                return Err("Entrada invÃ¡lida em staging; dados preservados.".to_string());
+            }
+            let attachment = {
+                let connection = db.connection.lock().map_err(|error| error.to_string())?;
+                attachment_repository::get(&connection, &attachment_id)
+                    .map_err(|error| format!("Falha ao recuperar metadados de anexo: {error}"))?
+            };
+            if let Some(attachment) = attachment {
+                let destination = path_for_record(db, &attachment.file_path)?;
+                restore_file_without_overwrite(&staged_entry.path(), &destination)?;
+            } else {
+                fs::remove_file(staged_entry.path())
+                    .map_err(|error| format!("Falha ao limpar anexo excluÃ­do: {error}"))?;
+            }
+        }
+        fs::remove_dir(entry.path())
+            .map_err(|error| format!("Falha ao remover staging recuperado: {error}"))?;
+    }
+    Ok(())
+}
+
+fn restore_file_without_overwrite(staged_path: &Path, destination: &Path) -> Result<(), String> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Falha ao preparar restauraÃ§Ã£o de anexo: {error}"))?;
+    }
+    let mut source = fs::File::open(staged_path)
+        .map_err(|error| format!("Falha ao abrir anexo em staging: {error}"))?;
+    let mut target = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|error| {
+            format!("Falha ao restaurar anexo sem sobrescrever arquivo existente: {error}")
+        })?;
+    if let Err(error) = io::copy(&mut source, &mut target) {
+        drop(target);
+        let cleanup = fs::remove_file(destination);
+        return match cleanup {
+            Ok(()) => Err(format!("Falha ao copiar anexo de staging: {error}")),
+            Err(cleanup_error) => Err(format!(
+                "Falha ao copiar anexo de staging: {error}; falha ao limpar cÃ³pia parcial: {cleanup_error}"
+            )),
+        };
+    }
+    drop(target);
+    fs::remove_file(staged_path)
+        .map_err(|error| format!("Anexo restaurado, mas nÃ£o foi possÃ­vel limpar staging: {error}"))
 }
 
 fn safe_filename(filename: &str) -> Result<String, String> {
@@ -108,6 +190,7 @@ pub fn add(
     mime_type: Option<&str>,
     bytes: &[u8],
 ) -> Result<Attachment, String> {
+    let _operations = db.lock_operations()?;
     validate_attachment_size(bytes.len() as u64)?;
     let filename = safe_filename(filename)?;
     let detected_mime = detect_mime(&filename, mime_type, bytes)?;
@@ -202,29 +285,25 @@ pub fn add_from_path(
     add(db, note_id, filename, None, &bytes)
 }
 
-pub fn read(db: &AppDatabase, id: &str) -> Result<AttachmentData, String> {
-    let attachment = {
-        let connection = db.connection.lock().map_err(|error| error.to_string())?;
-        attachment_repository::get(&connection, id)
-            .map_err(|error| format!("Falha ao localizar anexo: {error}"))?
-            .ok_or_else(|| "O anexo solicitado não existe.".to_string())?
-    };
+pub fn metadata(db: &AppDatabase, id: &str) -> Result<Attachment, String> {
+    let connection = db.connection.lock().map_err(|error| error.to_string())?;
+    attachment_repository::get(&connection, id)
+        .map_err(|error| format!("Falha ao localizar anexo: {error}"))?
+        .ok_or_else(|| "O anexo solicitado nao existe.".to_string())
+}
+
+pub fn read_bytes(db: &AppDatabase, id: &str) -> Result<Vec<u8>, String> {
+    let _operations = db.lock_operations()?;
+    let attachment = metadata(db, id)?;
     let path = path_for_record(db, &attachment.file_path)?;
     let metadata =
         fs::metadata(&path).map_err(|error| format!("Falha ao verificar anexo: {error}"))?;
-    if metadata.len() > MAX_ATTACHMENT_BYTES as u64 {
-        return Err(
-            "Este anexo excede 50 MiB e não pode ser carregado no visualizador interno."
-                .to_string(),
-        );
-    }
-    let bytes = fs::read(path).map_err(|error| format!("Falha ao ler anexo: {error}"))?;
-    let mut attachment = attachment;
-    attachment.mime_type = Some(detect_mime(&attachment.filename, None, &bytes)?);
-    Ok(AttachmentData { attachment, bytes })
+    validate_attachment_size(metadata.len())?;
+    fs::read(path).map_err(|error| format!("Falha ao ler anexo: {error}"))
 }
 
 pub fn delete(db: &AppDatabase, id: &str) -> Result<(), String> {
+    let _operations = db.lock_operations()?;
     let attachment = {
         let connection = db.connection.lock().map_err(|error| error.to_string())?;
         attachment_repository::get(&connection, id)
@@ -272,25 +351,61 @@ pub fn delete(db: &AppDatabase, id: &str) -> Result<(), String> {
 }
 
 pub fn managed_path(db: &AppDatabase, id: &str) -> Result<String, String> {
-    let connection = db.connection.lock().map_err(|error| error.to_string())?;
-    let attachment = attachment_repository::get(&connection, id)
-        .map_err(|error| format!("Falha ao localizar anexo: {error}"))?
-        .ok_or_else(|| "O anexo solicitado não existe.".to_string())?;
-    if attachment.mime_type.as_deref() == Some("image/svg+xml")
-        || Path::new(&attachment.filename)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
-    {
-        return Err("A abertura externa de anexos SVG está bloqueada.".to_string());
-    }
+    let _operations = db.lock_operations()?;
+    let attachment = {
+        let connection = db.connection.lock().map_err(|error| error.to_string())?;
+        attachment_repository::get(&connection, id)
+            .map_err(|error| format!("Falha ao localizar anexo: {error}"))?
+            .ok_or_else(|| "O anexo solicitado nao existe.".to_string())?
+    };
     let path = path_for_record(db, &attachment.file_path)?;
-    fs::canonicalize(path)
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| format!("Falha ao resolver arquivo anexado: {error}"))
+    let extension = Path::new(&attachment.filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let expected_mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        _ => return Err("Este tipo de anexo nao pode ser aberto externamente.".to_string()),
+    };
+    if attachment.mime_type.as_deref() != Some(expected_mime) {
+        return Err(
+            "O tipo declarado do anexo nao corresponde a um formato externo permitido.".to_string(),
+        );
+    }
+    let canonical_path = fs::canonicalize(path)
+        .map_err(|error| format!("Falha ao resolver arquivo anexado: {error}"))?;
+    let mut file = fs::File::open(&canonical_path)
+        .map_err(|error| format!("Falha ao verificar conteudo do anexo: {error}"))?;
+    let mut sample = Vec::new();
+    file.by_ref()
+        .take(8192)
+        .read_to_end(&mut sample)
+        .map_err(|error| format!("Falha ao validar conteudo do anexo: {error}"))?;
+    let content_matches = match expected_mime {
+        "image/png" => sample.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => sample.starts_with(b"\xff\xd8\xff"),
+        "image/gif" => sample.starts_with(b"GIF87a") || sample.starts_with(b"GIF89a"),
+        "image/webp" => sample.len() >= 12 && &sample[..4] == b"RIFF" && &sample[8..12] == b"WEBP",
+        "application/pdf" => sample.starts_with(b"%PDF-"),
+        _ => !sample.contains(&0) && std::str::from_utf8(&sample).is_ok(),
+    };
+    if !content_matches {
+        return Err("A extensao e o MIME type nao correspondem ao conteudo do anexo.".to_string());
+    }
+    Ok(canonical_path.to_string_lossy().into_owned())
 }
 
 pub fn export(db: &AppDatabase, id: &str, destination: &str) -> Result<(), String> {
+    let _operations = db.lock_operations()?;
     let source = {
         let connection = db.connection.lock().map_err(|error| error.to_string())?;
         let attachment = attachment_repository::get(&connection, id)
@@ -386,7 +501,7 @@ mod tests {
 
     use super::{
         MAX_ATTACHMENT_BYTES, add, add_from_path, delete, detect_mime, export, list, managed_path,
-        path_for_record, read, safe_filename, validate_attachment_size,
+        path_for_record, read_bytes, safe_filename, validate_attachment_size,
     };
     use crate::database::AppDatabase;
 
@@ -402,6 +517,7 @@ mod tests {
     fn stored_attachment_paths_must_remain_under_the_managed_directory() {
         let database = AppDatabase {
             connection: Mutex::new(Connection::open_in_memory().expect("in-memory database")),
+            operation_lock: Mutex::new(()),
             path: PathBuf::from(r"C:\opd\data\opd.sqlite3"),
         };
         assert!(path_for_record(&database, "attachments/file.pdf").is_ok());
@@ -452,6 +568,7 @@ mod tests {
         drop(connection);
         let database = AppDatabase {
             connection: Mutex::new(Connection::open(&database_path).expect("reopen test database")),
+            operation_lock: Mutex::new(()),
             path: database_path,
         };
 
@@ -477,7 +594,7 @@ mod tests {
             2
         );
         assert_eq!(
-            read(&database, &first.id).expect("read attachment").bytes,
+            read_bytes(&database, &first.id).expect("read attachment"),
             b"first"
         );
         let resolved_path = managed_path(&database, &first.id).expect("resolve managed path");
@@ -485,6 +602,15 @@ mod tests {
             resolved_path.ends_with(&first.file_path.replace('/', std::path::MAIN_SEPARATOR_STR))
         );
         assert!(managed_path(&database, "missing-attachment").is_err());
+        let active_content = add(
+            &database,
+            "note-1",
+            "active.html",
+            Some("text/html"),
+            b"<script>alert(1)</script>",
+        )
+        .expect("store non-previewable active content");
+        assert!(managed_path(&database, &active_content.id).is_err());
 
         let output_path = directory.join("export.txt");
         export(
@@ -516,9 +642,7 @@ mod tests {
         .expect("add dropped file");
         assert_eq!(dropped.filename, "dropped.txt");
         assert_eq!(
-            read(&database, &dropped.id)
-                .expect("read dropped file")
-                .bytes,
+            read_bytes(&database, &dropped.id).expect("read dropped file"),
             b"native drop"
         );
         assert!(add_from_path(&database, "note-1", "missing-dropped-file.txt").is_err());
@@ -538,9 +662,11 @@ mod tests {
         );
 
         delete(&database, &first.id).expect("delete attachment");
-        assert!(read(&database, &first.id).is_err());
-        assert_eq!(list(&database, "note-1").expect("list remaining").len(), 2);
+        assert!(read_bytes(&database, &first.id).is_err());
+        assert_eq!(list(&database, "note-1").expect("list remaining").len(), 3);
         assert!(!directory.join(&first.file_path).exists());
+        delete(&database, &active_content.id).expect("delete active content safely");
+        assert_eq!(list(&database, "note-1").expect("list safe types").len(), 2);
 
         drop(database);
         fs::remove_dir_all(directory).expect("remove temporary test directory");

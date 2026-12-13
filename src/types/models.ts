@@ -108,7 +108,7 @@ export interface Attachment {
 
 export interface AttachmentData {
   attachment: Attachment;
-  bytes: number[];
+  bytes: Uint8Array;
 }
 
 export interface BackupInfo {

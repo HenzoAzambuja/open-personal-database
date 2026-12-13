@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::models::tag::Tag;
 
@@ -14,6 +14,22 @@ pub fn list(connection: &Connection) -> rusqlite::Result<Vec<Tag>> {
             })
         })?
         .collect()
+}
+
+pub fn get(connection: &Connection, id: &str) -> rusqlite::Result<Option<Tag>> {
+    connection
+        .query_row(
+            "SELECT id, name, color FROM tags WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(Tag {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                })
+            },
+        )
+        .optional()
 }
 
 pub fn create(

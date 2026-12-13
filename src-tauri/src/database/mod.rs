@@ -1,10 +1,24 @@
 use rusqlite::Connection;
-use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 use tauri::{AppHandle, Manager};
 
 pub struct AppDatabase {
     pub connection: Mutex<Connection>,
+    pub(crate) operation_lock: Mutex<()>,
     pub path: PathBuf,
+}
+
+impl AppDatabase {
+    pub(crate) fn lock_operations(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.operation_lock
+            .lock()
+            .map_err(|error| format!("Falha ao serializar operacao de dados: {error}"))
+    }
 }
 
 impl AppDatabase {
@@ -21,8 +35,25 @@ impl AppDatabase {
         // Abre ou cria o banco SQLite
         let mut connection = Connection::open(&db_path)?;
 
+        let journal_mode: String =
+            connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            return Err(std::io::Error::other("SQLite nao confirmou o modo WAL").into());
+        }
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+
         // Habilita as chaves estrangeiras
         connection.pragma_update(None, "foreign_keys", "ON")?;
+        let foreign_keys: i32 =
+            connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+        let synchronous: i32 =
+            connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+        if foreign_keys != 1 || synchronous != 1 {
+            return Err(std::io::Error::other(
+                "Pragmas de integridade do SQLite nao foram aplicados",
+            )
+            .into());
+        }
 
         // Tempo máximo de espera por um bloqueio
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -30,10 +61,14 @@ impl AppDatabase {
         // Executa as migrations
         Self::run_migrations(&mut connection)?;
 
-        Ok(Self {
+        let database = Self {
             connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
             path: db_path,
-        })
+        };
+        crate::services::attachment_service::recover_note_deletion_staging(&database)
+            .map_err(std::io::Error::other)?;
+        Ok(database)
     }
 
     pub(crate) fn run_migrations(connection: &mut Connection) -> rusqlite::Result<()> {
@@ -90,6 +125,15 @@ impl AppDatabase {
             transaction.execute_batch(include_str!("../../migrations/006_note_links.sql"))?;
             crate::repositories::note_repository::backfill_title_links(&transaction)?;
             transaction.pragma_update(None, "user_version", 6)?;
+            transaction.commit()?;
+        }
+
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 7 {
+            let transaction = connection.transaction()?;
+            transaction
+                .execute_batch(include_str!("../../migrations/007_search_row_mapping.sql"))?;
+            transaction.pragma_update(None, "user_version", 7)?;
             transaction.commit()?;
         }
 

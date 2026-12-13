@@ -4,8 +4,6 @@ import type { CSSProperties } from "react";
 import {
   Expand, Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
 } from "lucide-react";
-import { openPath } from "@tauri-apps/plugin-opener";
-import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
 import { isSupportedImageMimeType } from "../../lib/attachments";
@@ -21,11 +19,12 @@ import {
   type HeadingLevel,
 } from "../../lib/markdownEditor";
 import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks";
+import { useNoteAttachments } from "../../hooks/useNoteAttachments";
+import { useNoteLinks } from "../../hooks/useNoteLinks";
 import type {
   Attachment,
   Folder,
   Note,
-  NoteLinkResolution,
   NoteLinkTarget,
   Project,
   Tag,
@@ -68,22 +67,21 @@ type ViewMode = "edit" | "preview" | "split";
 const AttachmentViewer = lazy(() => import("./AttachmentViewer").then((module) => ({ default: module.AttachmentViewer })));
 
 export function Editor(props: EditorProps) {
-  const { note } = props;
+  const [draftNote, setDraftNote] = useState<Note | null>(props.note);
+  const note = draftNote?.id === props.note?.id ? draftNote : props.note;
+  useEffect(() => setDraftNote(props.note), [props.note]);
+  const updateDraft = (patch: Parameters<EditorProps["onChange"]>[0]): void => {
+    if (!note) return;
+    setDraftNote((current) => current?.id === note.id ? { ...current, ...patch } : current);
+    props.onChange(patch);
+  };
   const [mode, setMode] = useState<ViewMode>("edit");
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [editorError, setEditorError] = useState<string | null>(null);
-  const [attachmentStatus, setAttachmentStatus] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
-  const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
-  const [viewerAttachment, setViewerAttachment] = useState<Attachment | null>(null);
   const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
   const [selectedHeadingLevel, setSelectedHeadingLevel] = useState<HeadingLevel | null>(null);
-  const [pendingNoteLinkTitle, setPendingNoteLinkTitle] = useState<string | null>(null);
-  const [linkResolutions, setLinkResolutions] = useState<NoteLinkResolution[]>([]);
-  const [isResolvingNoteLink, setIsResolvingNoteLink] = useState(false);
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -95,10 +93,35 @@ export function Editor(props: EditorProps) {
   const currentNoteIdRef = useRef(note?.id);
   const currentContentRef = useRef(note?.content);
   const imageSelectionRef = useRef<{ noteId: string; content: string; start: number; end: number } | null>(null);
-  const linkResolutionNoteIdRef = useRef<string | null>(null);
-  const attachmentUploadQueueRef = useRef<Promise<void>>(Promise.resolve());
   currentNoteIdRef.current = note?.id;
   currentContentRef.current = note?.content;
+  const noteAttachments = useNoteAttachments(note?.id ?? null, setEditorError);
+  const {
+    attachments,
+    attachmentStatus,
+    isUploading,
+    isLoadingAttachments,
+    viewerAttachment,
+    setViewerAttachment,
+    queueAttachment,
+    uploadFiles,
+    uploadDroppedPaths,
+    openExternally: openAttachmentExternally,
+    exportAttachment,
+    removeAttachment,
+  } = noteAttachments;
+  const noteLinks = useNoteLinks(note, props.isDirty, {
+    resolve: props.onResolveNoteLink,
+    create: props.onCreateNoteFromLink,
+  }, setEditorError);
+  const {
+    linkResolutions,
+    pendingNoteLinkTitle,
+    setPendingNoteLinkTitle,
+    isResolvingNoteLink,
+    resolvePendingNoteLink,
+    createNoteFromPendingLink,
+  } = noteLinks;
   const availableNotes = props.notes.filter((item) => item.id !== note?.id);
   const notePickerResults = availableNotes.filter((item) =>
     item.title.toLocaleLowerCase().includes(notePickerQuery.trim().toLocaleLowerCase()),
@@ -116,7 +139,6 @@ export function Editor(props: EditorProps) {
     setMode(props.preferences.defaultViewMode);
     setSelectedHeadingLevel(note ? getHeadingLevelAtCursor(note.content, 0) : null);
     setEditorError(null);
-    setAttachmentStatus(null);
     setViewerAttachment(null);
     if (props.preferences.focusBehavior === "title") {
       requestAnimationFrame(() => titleInputRef.current?.focus());
@@ -147,52 +169,21 @@ export function Editor(props: EditorProps) {
 
   useEffect(() => {
     if (!note) {
-      linkResolutionNoteIdRef.current = null;
-      setLinkResolutions([]);
-      return;
-    }
-    if (linkResolutionNoteIdRef.current !== note.id) {
-      linkResolutionNoteIdRef.current = note.id;
-      setLinkResolutions([]);
-    }
-    let active = true;
-    const timeout = window.setTimeout(() => {
-      void noteService.linkResolutions(note.id).then((result) => {
-        if (active) setLinkResolutions(result);
-      }).catch((reason: unknown) => {
-        if (active) setEditorError("Falha ao carregar resoluções de links: " + String(reason));
-      });
-    }, 250);
-    return () => {
-      active = false;
-      window.clearTimeout(timeout);
-    };
-  }, [note?.id, note?.content]);
-
-  useEffect(() => {
-    if (!note) {
-      setAttachments([]);
       setProjectIds([]);
       setTagIds([]);
       return;
     }
     let active = true;
-    setIsLoadingAttachments(true);
-    setAttachments([]);
     void Promise.all([
-      attachmentService.list(note.id),
       noteService.projectIds(note.id),
       noteService.tagIds(note.id),
-    ]).then(([nextAttachments, nextProjects, nextTags]) => {
+    ]).then(([nextProjects, nextTags]) => {
       if (!active) return;
-      setAttachments(nextAttachments);
       setProjectIds(nextProjects);
       setTagIds(nextTags);
       setEditorError(null);
     }).catch((reason: unknown) => {
-      if (active) setEditorError(`Não foi possível carregar anexos ou relações: ${String(reason)}`);
-    }).finally(() => {
-      if (active) setIsLoadingAttachments(false);
+      if (active) setEditorError(`Não foi possível carregar relações: ${String(reason)}`);
     });
     return () => { active = false; };
   }, [note?.id]);
@@ -201,7 +192,7 @@ export function Editor(props: EditorProps) {
     const textarea = textareaRef.current;
     if (!note) return;
     if (!textarea) {
-      props.onChange({ content: `${note.content}${note.content ? "\n\n" : ""}${prefix}${placeholder}${suffix}` });
+      updateDraft({ content: `${note.content}${note.content ? "\n\n" : ""}${prefix}${placeholder}${suffix}` });
       setMode("edit");
       return;
     }
@@ -209,7 +200,7 @@ export function Editor(props: EditorProps) {
     const end = textarea.selectionEnd;
     const selected = note.content.slice(start, end) || placeholder;
     const content = note.content.slice(0, start) + prefix + selected + suffix + note.content.slice(end);
-    props.onChange({ content });
+    updateDraft({ content });
     restoreEditorSelection(start + prefix.length + selected.length + suffix.length);
   };
 
@@ -228,7 +219,7 @@ export function Editor(props: EditorProps) {
     const start = textarea?.selectionStart ?? note.content.length;
     const end = textarea?.selectionEnd ?? note.content.length;
     const insertion = insertMarkdownBlock(note.content, start, end, block);
-    props.onChange({ content: insertion.content });
+    updateDraft({ content: insertion.content });
     if (!textarea) setMode("edit");
     restoreEditorSelection(insertion.selectionStart, insertion.selectionEnd);
   };
@@ -240,7 +231,7 @@ export function Editor(props: EditorProps) {
     const start = textarea?.selectionStart ?? note.content.length;
     const end = textarea?.selectionEnd ?? note.content.length;
     const insertion = insertMarkdownBlock(note.content, start, end, block);
-    props.onChange({ content: insertion.content });
+    updateDraft({ content: insertion.content });
     if (!textarea) setMode("edit");
     const titleStart = insertion.selectionStart - block.length + ":::toggle ".length;
     restoreEditorSelection(titleStart, titleStart + "Título".length);
@@ -250,7 +241,7 @@ export function Editor(props: EditorProps) {
     const textarea = textareaRef.current;
     if (!note || !textarea) return;
     const result = applyHeadingAtRange(note.content, textarea.selectionStart, textarea.selectionEnd, level);
-    props.onChange({ content: result.content });
+    updateDraft({ content: result.content });
     setSelectedHeadingLevel(level);
     restoreEditorSelection(result.selectionStart, result.selectionEnd);
   };
@@ -260,14 +251,14 @@ export function Editor(props: EditorProps) {
     const result = continueTaskListAtCursor(note.content, event.currentTarget.selectionStart);
     if (!result) return;
     event.preventDefault();
-    props.onChange({ content: result.content });
+    updateDraft({ content: result.content });
     restoreEditorSelection(result.selectionStart, result.selectionEnd);
   };
 
   const handleTaskToggle = (taskIndex: number, checked: boolean) => {
     if (!note) return;
     const content = toggleTaskAtIndex(note.content, taskIndex, checked);
-    if (content !== null && content !== note.content) props.onChange({ content });
+    if (content !== null && content !== note.content) updateDraft({ content });
   };
 
   const imageReference = (attachment: Attachment) => {
@@ -280,7 +271,7 @@ export function Editor(props: EditorProps) {
     if (textareaRef.current) {
       insertAtCursor("", "", markdown);
     } else if (note) {
-      props.onChange({ content: `${note.content}${note.content ? "\n\n" : ""}${markdown}` });
+      updateDraft({ content: `${note.content}${note.content ? "\n\n" : ""}${markdown}` });
       setMode("edit");
     }
   };
@@ -312,7 +303,7 @@ export function Editor(props: EditorProps) {
       return;
     }
 
-    queueAttachmentUploads(selection.noteId, [{
+    queueAttachment(selection.noteId, {
       name: file.name,
       upload: () => attachmentService.add(selection.noteId, file),
       onUploaded: (attachment) => {
@@ -323,10 +314,10 @@ export function Editor(props: EditorProps) {
           ? { start: selection.start, end: selection.end }
           : { start: textarea?.selectionStart ?? content.length, end: textarea?.selectionEnd ?? content.length };
         const insertion = insertMarkdownBlock(content, range.start, range.end, imageReference(attachment));
-        props.onChange({ content: insertion.content });
+        updateDraft({ content: insertion.content });
         restoreEditorSelection(insertion.selectionStart, insertion.selectionEnd);
       },
-    }]);
+    });
   };
 
   const openNotePicker = () => {
@@ -353,7 +344,7 @@ export function Editor(props: EditorProps) {
     const start = Math.min(selection.start, note.content.length);
     const end = Math.min(Math.max(selection.end, start), note.content.length);
     const insertion = insertNoteLinkAtRange(note.content, target.id, start, end);
-    props.onChange({ content: insertion.content });
+    updateDraft({ content: insertion.content });
     setIsNotePickerOpen(false);
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -374,125 +365,11 @@ export function Editor(props: EditorProps) {
   };
 
   const selectPendingNoteLink = async (targetId: string) => {
-    if (!note || !pendingNoteLinkTitle || isResolvingNoteLink) return;
-    setIsResolvingNoteLink(true);
-    try {
-      await props.onResolveNoteLink(note.id, pendingNoteLinkTitle, targetId);
-      setIsNotePickerOpen(false);
-      setPendingNoteLinkTitle(null);
-    } catch (reason) {
-      setEditorError("Falha ao resolver link da nota: " + String(reason));
-    } finally {
-      setIsResolvingNoteLink(false);
-    }
+    if (note && await resolvePendingNoteLink(note.id, targetId)) setIsNotePickerOpen(false);
   };
 
-  const createNoteFromPendingLink = async () => {
-    if (!note || !pendingNoteLinkTitle || isResolvingNoteLink) return;
-    setIsResolvingNoteLink(true);
-    try {
-      await props.onCreateNoteFromLink(note.id, pendingNoteLinkTitle);
-      setIsNotePickerOpen(false);
-      setPendingNoteLinkTitle(null);
-    } catch (reason) {
-      setEditorError("Falha ao criar nota pela referência: " + String(reason));
-    } finally {
-      setIsResolvingNoteLink(false);
-    }
-  };
-
-  const refreshAttachments = async (noteId: string) => {
-    const nextAttachments = await attachmentService.list(noteId);
-    if (currentNoteIdRef.current === noteId) setAttachments(nextAttachments);
-  };
-
-  const queueAttachmentUploads = (noteId: string, items: Array<{
-    name: string;
-    upload: () => Promise<Attachment>;
-    onUploaded?: (attachment: Attachment) => void;
-  }>) => {
-    const processBatch = async () => {
-      setIsUploading(true);
-      setEditorError(null);
-      setAttachmentStatus(null);
-      const failures: string[] = [];
-      let uploaded = 0;
-      for (const item of items) {
-        try {
-          const attachment = await item.upload();
-          item.onUploaded?.(attachment);
-          uploaded += 1;
-        } catch (reason) {
-          failures.push(`${item.name}: ${String(reason)}`);
-        }
-      }
-      try {
-        await refreshAttachments(noteId);
-      } catch (reason) {
-        failures.push(`Falha ao atualizar a lista: ${String(reason)}`);
-      }
-      if (currentNoteIdRef.current === noteId) {
-        if (uploaded) setAttachmentStatus(`${uploaded} arquivo(s) adicionado(s).`);
-        if (failures.length) setEditorError(`Falha em ${failures.length} item(ns): ${failures.join("; ")}`);
-      }
-      setIsUploading(false);
-    };
-    const queuedBatch = attachmentUploadQueueRef.current.then(processBatch, processBatch);
-    attachmentUploadQueueRef.current = queuedBatch.catch((reason: unknown) => {
-      if (currentNoteIdRef.current === noteId) setEditorError(`Falha inesperada no upload: ${String(reason)}`);
-    });
-  };
-
-  const uploadFiles = (files: FileList | File[] | null) => {
-    if (!note || !files?.length) return;
-    const noteId = note.id;
-    const items = Array.from(files, (file) => ({
-      name: file.name,
-      upload: () => {
-        if (file.size > 50 * 1024 * 1024) return Promise.reject(new Error("Excede o limite de 50 MiB."));
-        return attachmentService.add(noteId, file);
-      },
-    }));
-    queueAttachmentUploads(noteId, items);
-  };
-
-  const uploadDroppedPaths = (paths: string[]) => {
-    if (!note || !paths.length) return;
-    const noteId = note.id;
-    const items = paths.map((path) => ({
-      name: path.split(/[\\/]/).pop() || path,
-      upload: () => attachmentService.addDroppedPath(noteId, path),
-    }));
-    queueAttachmentUploads(noteId, items);
-  };
-
-  const openAttachmentExternally = async (attachment: Attachment) => {
-    try {
-      await openPath(await attachmentService.managedPath(attachment.id));
-    } catch (reason) {
-      setEditorError(`Falha ao abrir anexo externamente: ${String(reason)}`);
-    }
-  };
-
-  const exportAttachment = async (attachment: Attachment) => {
-    try {
-      const destination = await chooseSavePath({ defaultPath: attachment.filename, title: "Salvar cópia do anexo" });
-      if (!destination) return;
-      await attachmentService.export(attachment.id, destination);
-    } catch (reason) {
-      setEditorError(`Falha ao exportar anexo: ${String(reason)}`);
-    }
-  };
-
-  const removeAttachment = async (attachment: Attachment) => {
-    if (!note || !window.confirm(`Remover o anexo "${attachment.filename}"?`)) return;
-    const noteId = note.id;
-    try {
-      await attachmentService.delete(attachment.id);
-      await refreshAttachments(noteId);
-    } catch (reason) {
-      setEditorError(`Falha ao remover anexo: ${String(reason)}`);
-    }
+  const createNoteFromPendingLinkAction = async () => {
+    if (note && await createNoteFromPendingLink(note.id)) setIsNotePickerOpen(false);
   };
 
   const addProject = async (projectId: string) => {
@@ -536,9 +413,7 @@ export function Editor(props: EditorProps) {
     <MarkdownPreview
       content={note.content}
       notes={props.notes}
-      linkResolutions={
-        linkResolutionNoteIdRef.current === note.id ? linkResolutions : []
-      }
+      linkResolutions={linkResolutions}
       onNavigateNote={navigateFromPreview}
       onToggleTask={handleTaskToggle}
       onOpenAttachment={(id) => {
@@ -560,7 +435,7 @@ export function Editor(props: EditorProps) {
             ref={titleInputRef}
             className="note-title-input"
             value={note.title}
-            onChange={(event) => props.onChange({ title: event.target.value })}
+            onChange={(event) => updateDraft({ title: event.target.value })}
             aria-label="Título da nota"
             placeholder="Sem título"
           />
@@ -568,7 +443,7 @@ export function Editor(props: EditorProps) {
             <select
               aria-label="Pasta da nota"
               value={note.folder_id ?? ""}
-              onChange={(event) => props.onChange({ folder_id: event.target.value || null })}
+              onChange={(event) => updateDraft({ folder_id: event.target.value || null })}
             >
               <option value="">Sem pasta</option>
               {props.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
@@ -656,7 +531,7 @@ export function Editor(props: EditorProps) {
             className="markdown-input"
             value={note.content}
             wrap={props.preferences.wordWrap ? "soft" : "off"}
-            onChange={(event) => props.onChange({ content: event.target.value })}
+            onChange={(event) => updateDraft({ content: event.target.value })}
             onKeyDown={handleEditorKeyDown}
             onSelect={(event) => setSelectedHeadingLevel(getHeadingLevelAtCursor(event.currentTarget.value, event.currentTarget.selectionStart))}
             placeholder={"# Comece a escrever\n\nUse Markdown para organizar suas ideias..."}
@@ -753,7 +628,7 @@ export function Editor(props: EditorProps) {
                     <button
                       className="note-link-create"
                       disabled={isResolvingNoteLink}
-                      onClick={() => void createNoteFromPendingLink()}
+                      onClick={() => void createNoteFromPendingLinkAction()}
                     >
                       <FilePlus2 size={15} />
                       <span>Criar nota “{pendingNoteLinkTitle}”</span>

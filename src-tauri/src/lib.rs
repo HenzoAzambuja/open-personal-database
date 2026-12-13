@@ -75,8 +75,9 @@ pub fn run() {
             commands::attachments::add_attachment,
             commands::attachments::add_dropped_attachment,
             commands::attachments::get_attachment,
+            commands::attachments::get_attachment_metadata,
             commands::attachments::delete_attachment,
-            commands::attachments::get_attachment_managed_path,
+            commands::attachments::open_attachment_externally,
             commands::attachments::export_attachment
         ])
         .run(tauri::generate_context!())

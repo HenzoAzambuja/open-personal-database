@@ -267,6 +267,7 @@ mod tests {
 
         let database = AppDatabase {
             connection: Mutex::new(Connection::open(&database_path).expect("reopen database")),
+            operation_lock: Mutex::new(()),
             path: PathBuf::from(&database_path),
         };
         let info = inspect(&database).expect("inspect storage");

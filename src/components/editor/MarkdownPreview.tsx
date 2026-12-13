@@ -8,7 +8,7 @@ import {
   type TokenizerThis,
   type Tokens,
 } from "marked";
-import { useEffect, useMemo, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { attachmentService } from "../../services/attachmentService";
 import {
@@ -44,10 +44,40 @@ export function MarkdownPreview({
   onToggleTask,
   onError,
 }: MarkdownPreviewProps) {
+  const previewRef = useRef<HTMLElement | null>(null);
+  const objectUrlsRef = useRef(new Map<string, string>());
+  const pendingUrlsRef = useRef(new Map<string, Promise<string>>());
+  const isMountedRef = useRef(false);
+  const referencedIdsRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      for (const url of objectUrlsRef.current.values()) URL.revokeObjectURL(url);
+      objectUrlsRef.current.clear();
+      pendingUrlsRef.current.clear();
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
-    const createdUrls: string[] = [];
-    const images = Array.from(document.querySelectorAll<HTMLImageElement>(".markdown-preview img[src^='#attachment-preview/']"));
+    const images = Array.from(previewRef.current?.querySelectorAll<HTMLImageElement>(
+      "img[src^='#attachment-preview/']",
+    ) ?? []);
+    const referencedIds = new Set<string>();
+    for (const image of images) {
+      const id = image.getAttribute("src")?.slice("#attachment-preview/".length);
+      if (id) referencedIds.add(id);
+    }
+    referencedIdsRef.current = referencedIds;
+    for (const [id, url] of objectUrlsRef.current) {
+      if (!referencedIds.has(id)) {
+        URL.revokeObjectURL(url);
+        objectUrlsRef.current.delete(id);
+      }
+    }
+
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
@@ -56,33 +86,50 @@ export function MarkdownPreview({
         const id = image.getAttribute("src")?.slice("#attachment-preview/".length);
         if (!id) continue;
         image.dataset.attachmentId = id;
-        void attachmentService.get(id).then((data) => {
-          if (!active) return;
-          if (!data.attachment.mime_type?.startsWith("image/") || data.attachment.mime_type === "image/svg+xml") {
-            image.alt = "O anexo referenciado não é uma imagem compatível";
+        const cachedUrl = objectUrlsRef.current.get(id);
+        if (cachedUrl) {
+          image.src = cachedUrl;
+          continue;
+        }
+        let pending = pendingUrlsRef.current.get(id);
+        if (!pending) {
+          pending = attachmentService.get(id).then((data) => {
+            if (!isMountedRef.current) throw new Error("Preview component unmounted.");
+            if (!referencedIdsRef.current.has(id)) throw new Error("Attachment preview is no longer referenced.");
+            if (!data.attachment.mime_type?.startsWith("image/") || data.attachment.mime_type === "image/svg+xml") {
+              throw new Error("O anexo referenciado n?o ? uma imagem compat?vel.");
+            }
+            const url = URL.createObjectURL(new Blob([
+              new Uint8Array(data.bytes),
+            ], { type: data.attachment.mime_type }));
+            objectUrlsRef.current.set(id, url);
+            return url;
+          }).finally(() => pendingUrlsRef.current.delete(id));
+          pendingUrlsRef.current.set(id, pending);
+        }
+        void pending.then((url) => {
+          if (active && image.isConnected) image.src = url;
+        }).catch(() => {
+          if (active && image.isConnected) {
+            image.alt = "Anexo removido ou indispon?vel";
             image.removeAttribute("src");
-            return;
           }
-          const url = URL.createObjectURL(new Blob([new Uint8Array(data.bytes)], { type: data.attachment.mime_type }));
-          createdUrls.push(url);
-          image.src = url;
-          image.onerror = () => { image.alt = "Imagem anexada indisponível"; image.removeAttribute("src"); };
-        }).catch(() => { if (active) { image.alt = "Anexo removido ou indisponível"; image.removeAttribute("src"); } });
+        });
+        image.onerror = () => {
+          image.alt = "Imagem anexada indispon?vel";
+          image.removeAttribute("src");
+        };
       }
     }, { rootMargin: "200px" });
     images.forEach((image) => observer.observe(image));
-    return () => { active = false; observer.disconnect(); createdUrls.forEach(URL.revokeObjectURL); };
+    return () => { active = false; observer.disconnect(); };
   }, [content]);
 
-  const html = useMemo(() => {
-    let markdown = renderWikiLinks(content, notes, linkResolutions);
-    markdown = markdown.replace(/!\[([^\]]*)\]\(attachment:([0-9a-f-]+)\)/gi, "![$1](#attachment-preview/$2)");
-    markdown = markdown.replace(/\]\(attachment:([0-9a-f-]+)\)/gi, "](#attachment/$1)");
-    let taskIndex = 0;
+  const taskIndexRef = useRef(0);
+  const parser = useMemo(() => {
     const renderer = new marked.Renderer();
     renderer.checkbox = ({ checked }) => {
-      const index = taskIndex;
-      taskIndex += 1;
+      const index = taskIndexRef.current++;
       const action = checked ? "Desmarcar tarefa" : "Marcar tarefa";
       return `<input type="checkbox" data-task-index="${index}" aria-label="${action}"${checked ? ' checked=""' : ""}> `;
     };
@@ -144,6 +191,15 @@ export function MarkdownPreview({
       renderer,
     });
     parser.use({ extensions: [toggleExtension] });
+    return parser;
+  }, []);
+
+  const html = useMemo(() => {
+    let markdown = renderWikiLinks(content, notes, linkResolutions);
+    markdown = markdown.replace(/!\[([^\]]*)\]\(attachment:([0-9a-f-]+)\)/gi, "![$1](#attachment-preview/$2)");
+    markdown = markdown.replace(/\]\(attachment:([0-9a-f-]+)\)/gi, "](#attachment/$1)");
+    taskIndexRef.current = 0;
+
     const rendered = parser.parse(markdown, { async: false });
     return DOMPurify.sanitize(rendered);
   }, [content, linkResolutions, notes]);
@@ -190,6 +246,7 @@ export function MarkdownPreview({
 
   return (
     <article
+      ref={previewRef}
       className="markdown-preview"
       onClick={handleClick}
       onAuxClick={handleClick}

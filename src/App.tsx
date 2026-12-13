@@ -4,6 +4,7 @@ import { Editor } from "./components/editor/Editor";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Dashboard } from "./components/projects/Dashboard";
 import { ProjectDetails } from "./components/projects/ProjectDetails";
+import { ProjectEditDialog } from "./components/projects/ProjectEditDialog";
 import { SettingsPage } from "./components/settings/SettingsPage";
 import type { Collection } from "./components/layout/Sidebar";
 import { useDashboard } from "./hooks/useDashboard";
@@ -26,10 +27,9 @@ import {
   type NoteHistory,
 } from "./lib/noteHistory";
 import { noteService } from "./services/noteService";
-import type { Note, NoteLinkTarget, ProjectStatus, SearchFilters, SearchResult } from "./types/models";
+import type { Note, NoteLinkTarget, Project, SearchFilters, SearchResult } from "./types/models";
 import "./App.css";
 
-const projectStatuses: ProjectStatus[] = ["active", "paused", "completed", "archived"];
 const emptySearchFilters: SearchFilters = {
   folderId: null, favoriteOnly: false, tagId: null, updatedAfter: null, updatedBefore: null,
   projectStatus: null, projectId: null, taskStatus: null, taskPriority: null,
@@ -49,10 +49,12 @@ function App() {
   const [collection, setCollection] = useState<Collection>({ type: "dashboard" });
   const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
   const [collectionNotes, setCollectionNotes] = useState<Note[]>([]);
+  const [collectionRevision, setCollectionRevision] = useState(0);
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [noteHistory, setNoteHistory] = useState<NoteHistory>(emptyNoteHistory);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [projectToEdit, setProjectToEdit] = useState<Project | null>(null);
   const noteHistoryRef = useRef(noteHistory);
   const pendingNoteDeletesRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -82,7 +84,7 @@ function App() {
     return operation;
   }, [notes.selectNote, recordNoteNavigation, updateNoteHistory]);
 
-  const backlinks = useBacklinks(notes.selectedNote?.id ?? null, notes.notes, notes.selectedNote);
+  const backlinks = useBacklinks(notes.selectedNote?.id ?? null, notes.notes);
   const recentNotesRevision = useMemo(
     () => JSON.stringify(notes.notes.map(({ id, title }) => [id, title])),
     [notes.notes],
@@ -117,7 +119,7 @@ function App() {
       setCollectionError(null);
     }
     return () => { active = false; };
-  }, [collection]);
+  }, [collection, collectionRevision]);
 
   const visibleNotes = useMemo(() => {
     if (collection.type === "favorites") return notes.notes.filter((note) => note.is_favorite);
@@ -260,23 +262,9 @@ function App() {
     await dashboard.refresh();
   }, [dashboard.refresh, projects.reload, projects.update]);
 
-  const editProject = useCallback((project: (typeof projects.projects)[number]) => {
-    const name = window.prompt("Nome do projeto:", project.name)?.trim();
-    if (!name) return;
-    const status = window.prompt(`Status (${projectStatuses.join(", ")}):`, project.status);
-    if (!status || !projectStatuses.includes(status as ProjectStatus)) {
-      if (status !== null) setActionError("Status inválido.");
-      return;
-    }
-    const description = window.prompt("Descrição (opcional):", project.description ?? "");
-    if (description === null) return;
-    void run(() => updateProjectRecord({
-      ...project,
-      name,
-      status: status as ProjectStatus,
-      description: description.trim() || null,
-    }));
-  }, [run, updateProjectRecord]);
+  const editProject = useCallback((project: Project) => {
+    setProjectToEdit(project);
+  }, []);
 
   const removeProjectRecord = useCallback(async (id: string) => {
     await projects.remove(id);
@@ -410,6 +398,11 @@ function App() {
           <span>{error}</span><button aria-label="Fechar mensagem" onClick={() => { setActionError(null); notes.dismissError(); }}><X size={15} /></button>
         </div>
       )}
+      <ProjectEditDialog
+        project={projectToEdit}
+        onClose={() => setProjectToEdit(null)}
+        onSave={updateProjectRecord}
+      />
       {settingsOpen ? (
         <SettingsPage
           preferences={preferences}
@@ -470,10 +463,22 @@ function App() {
               onNavigateNote={navigateToNote}
               onResolveNoteLink={resolveTitleNote}
               onCreateNoteFromLink={createNoteFromReference}
-              onAddProject={(projectId, noteId) => projects.addNote(projectId, noteId)}
-              onRemoveProject={(projectId, noteId) => projects.removeNote(projectId, noteId)}
-              onAddTag={(noteId, tagId) => tags.addToNote(noteId, tagId)}
-              onRemoveTag={(noteId, tagId) => tags.removeFromNote(noteId, tagId)}
+              onAddProject={async (projectId, noteId) => {
+                await projects.addNote(projectId, noteId);
+                setCollectionRevision((revision) => revision + 1);
+              }}
+              onRemoveProject={async (projectId, noteId) => {
+                await projects.removeNote(projectId, noteId);
+                setCollectionRevision((revision) => revision + 1);
+              }}
+              onAddTag={async (noteId, tagId) => {
+                await tags.addToNote(noteId, tagId);
+                setCollectionRevision((revision) => revision + 1);
+              }}
+              onRemoveTag={async (noteId, tagId) => {
+                await tags.removeFromNote(noteId, tagId);
+                setCollectionRevision((revision) => revision + 1);
+              }}
             />
           )}
         </>

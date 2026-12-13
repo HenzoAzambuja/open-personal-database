@@ -25,6 +25,10 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   },
 ];
 
+export function isMacPlatform(): boolean {
+  return /Mac|iPhone|iPad/i.test(`${navigator.platform} ${navigator.userAgent}`);
+}
+
 const supportedKeys = new Set([
   "enter", "escape", "tab", "space", "backspace", "delete", "insert", "home", "end",
   "pageup", "pagedown", "arrowup", "arrowdown", "arrowleft", "arrowright",

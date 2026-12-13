@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { areShortcutsConflicting, formatShortcut, isValidShortcut, normalizeShortcutKey } from "../../lib/shortcuts";
+import { areShortcutsConflicting, formatShortcut, isMacPlatform, isValidShortcut, normalizeShortcutKey } from "../../lib/shortcuts";
 import { DEFAULT_PREFERENCES } from "../../lib/preferences";
 import type { ShortcutActionId, ShortcutPreferences } from "../../types/preferences";
 
@@ -9,14 +9,10 @@ interface ShortcutSettingsProps {
   onChange: (shortcuts: ShortcutPreferences) => void;
 }
 
-function platformIsMac(): boolean {
-  return /Mac|iPhone|iPad/i.test(`${navigator.platform} ${navigator.userAgent}`);
-}
-
 export function ShortcutSettings({ shortcuts, onChange }: ShortcutSettingsProps) {
   const [capturing, setCapturing] = useState<ShortcutActionId | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const isMac = platformIsMac();
+  const isMac = isMacPlatform();
 
   const resetShortcut = (id: ShortcutActionId) => {
     const combination = DEFAULT_PREFERENCES.shortcuts[id];

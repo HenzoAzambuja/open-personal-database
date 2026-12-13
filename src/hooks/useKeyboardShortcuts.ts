@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isEditableTarget, isShortcutCaptureTarget, matchesShortcut, SHORTCUT_DEFINITIONS } from "../lib/shortcuts";
+import { isEditableTarget, isMacPlatform, isShortcutCaptureTarget, matchesShortcut, SHORTCUT_DEFINITIONS } from "../lib/shortcuts";
 import type { ShortcutActionId, ShortcutPreferences } from "../types/preferences";
 
 export type ShortcutHandlers = Record<ShortcutActionId, () => void>;
@@ -9,7 +9,7 @@ export function useKeyboardShortcuts(shortcuts: ShortcutPreferences, handlers: S
   handlersRef.current = handlers;
 
   useEffect(() => {
-    const isMac = /Mac|iPhone|iPad/i.test(`${navigator.platform} ${navigator.userAgent}`);
+    const isMac = isMacPlatform();
     const onKeyDown = (event: KeyboardEvent) => {
       if (isShortcutCaptureTarget(event.target)) return;
       const action = (Object.keys(shortcuts) as ShortcutActionId[]).find((id) =>

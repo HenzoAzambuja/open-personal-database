@@ -27,10 +27,8 @@ pub fn create(db: &AppDatabase, name: &str, parent_id: Option<&str>) -> Result<F
     let id = Uuid::new_v4().to_string();
     folder_repository::create(&connection, &id, &name, parent_id)
         .map_err(|error| format!("Falha ao criar pasta: {error}"))?;
-    folder_repository::list(&connection)
+    folder_repository::get(&connection, &id)
         .map_err(|error| format!("A pasta foi criada, mas não pôde ser carregada: {error}"))?
-        .into_iter()
-        .find(|folder| folder.id == id)
         .ok_or_else(|| "A pasta foi criada, mas não pôde ser carregada.".to_string())
 }
 
