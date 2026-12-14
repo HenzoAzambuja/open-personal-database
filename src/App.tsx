@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
 import { CommandPalette } from "./components/command-palette/CommandPalette";
 import { Editor } from "./components/editor/Editor";
+import { ErrorBanner } from "./components/layout/ErrorBanner";
 import { HomePage } from "./components/home/HomePage";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Dashboard } from "./components/projects/Dashboard";
@@ -9,7 +9,7 @@ import { ProjectDetails } from "./components/projects/ProjectDetails";
 import { ProjectEditDialog } from "./components/projects/ProjectEditDialog";
 import { SettingsPage } from "./components/settings/SettingsPage";
 import { TemplatesDialog } from "./components/templates/TemplatesDialog";
-import type { Collection } from "./components/layout/Sidebar";
+import { useCollection } from "./hooks/useCollection";
 import { useCommandPalette } from "./hooks/useCommandPalette";
 import { useDashboard } from "./hooks/useDashboard";
 import { useFolders } from "./hooks/useFolders";
@@ -17,21 +17,20 @@ import { useBacklinks } from "./hooks/useBacklinks";
 import { useNotes } from "./hooks/useNotes";
 import { useProjects } from "./hooks/useProjects";
 import { useRecentNotes } from "./hooks/useRecentNotes";
+import { useRestoreFlow } from "./hooks/useRestoreFlow";
 import { useSearch } from "./hooks/useSearch";
 import { useTags } from "./hooks/useTags";
 import { useTemplates } from "./hooks/useTemplates";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useNoteHistory } from "./hooks/useNoteHistory";
 import { usePreferences } from "./hooks/usePreferences";
 import { resolveNoteLinkTarget } from "./lib/noteLinks";
 import { EMPTY_SEARCH_FILTERS } from "./lib/searchFilters";
 import { formatShortcut, isMacPlatform } from "./lib/shortcuts";
 import { confirmNoteDeletion } from "./lib/noteDeletion";
 import {
-  appendNoteNavigation,
   emptyNoteHistory,
-  moveNoteHistory,
   removeNoteFromHistory,
-  type NoteHistory,
 } from "./lib/noteHistory";
 import { noteService } from "./services/noteService";
 import type { Note, NoteLinkTarget, NoteTemplate, Project, SearchFilters, SearchResult } from "./types/models";
@@ -58,47 +57,17 @@ function App() {
   const [query, setQuery] = useState("");
   const [searchFilters, setSearchFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
   const search = useSearch(query, searchFilters);
-  const [collection, setCollection] = useState<Collection>({ type: "home" });
   const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
   const [taskCreationSignal, setTaskCreationSignal] = useState(0);
-  const [collectionNotes, setCollectionNotes] = useState<Note[]>([]);
-  const [collectionRevision, setCollectionRevision] = useState(0);
-  const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [noteHistory, setNoteHistory] = useState<NoteHistory>(emptyNoteHistory);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectToEdit, setProjectToEdit] = useState<Project | null>(null);
   const [templatesDialogMode, setTemplatesDialogMode] = useState<"select" | "manage" | "create" | null>(null);
   const [initialTemplateId, setInitialTemplateId] = useState<string | null>(null);
-  const noteHistoryRef = useRef(noteHistory);
   const pendingNoteDeletesRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const navigationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const creatingFromTemplateRef = useRef(false);
   const { preferences, resolvedTheme, savePreferences, resetPreferences } = usePreferences();
-
-  const updateNoteHistory = useCallback((next: NoteHistory) => {
-    noteHistoryRef.current = next;
-    setNoteHistory(next);
-  }, []);
-
-  const recordNoteNavigation = useCallback((id: string) => {
-    updateNoteHistory(appendNoteNavigation(noteHistoryRef.current, id));
-  }, [updateNoteHistory]);
-
-  const navigateToNoteById = useCallback((id: string, historyIndex?: number) => {
-    const operation = navigationQueueRef.current.then(async () => {
-      await notes.selectNote(id);
-      if (historyIndex === undefined) {
-        recordNoteNavigation(id);
-      } else {
-        updateNoteHistory({ ...noteHistoryRef.current, index: historyIndex });
-      }
-      setCollection({ type: "all" });
-    });
-    navigationQueueRef.current = operation.catch(() => undefined);
-    return operation;
-  }, [notes.selectNote, recordNoteNavigation, updateNoteHistory]);
 
   const backlinks = useBacklinks(notes.selectedNote?.id ?? null, notes.notes);
   const recentNotesRevision = useMemo(
@@ -110,46 +79,6 @@ function App() {
     void recent.refresh().catch(() => undefined);
   }, [notes.selectedNote?.id, recentNotesRevision, recent.refresh]);
 
-  useEffect(() => {
-    let active = true;
-    if (collection.type === "project") {
-      void noteService.inProject(collection.id).then((result) => {
-        if (active) {
-          setCollectionNotes(result);
-          setCollectionError(null);
-        }
-      }).catch((reason: unknown) => {
-        if (active) setCollectionError(`Falha ao carregar o projeto: ${String(reason)}`);
-      });
-    } else if (collection.type === "tag") {
-      void noteService.withTag(collection.id).then((result) => {
-        if (active) {
-          setCollectionNotes(result);
-          setCollectionError(null);
-        }
-      }).catch((reason: unknown) => {
-        if (active) setCollectionError(`Falha ao carregar notas da tag: ${String(reason)}`);
-      });
-    } else {
-      setCollectionNotes([]);
-      setCollectionError(null);
-    }
-    return () => { active = false; };
-  }, [collection, collectionRevision]);
-
-  const visibleNotes = useMemo(() => {
-    if (collection.type === "favorites") return notes.notes.filter((note) => note.is_favorite);
-    if (collection.type === "folder") return notes.notes.filter((note) => note.folder_id === collection.id);
-    if (collection.type === "project" || collection.type === "tag") {
-      return collectionNotes.flatMap((item) => {
-        const note = notes.notes.find((candidate) => candidate.id === item.id);
-        if (note) return [note];
-        return notes.isLoading ? [item] : [];
-      });
-    }
-    return notes.notes;
-  }, [collection, collectionNotes, notes.isLoading, notes.notes]);
-
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setActionError(null);
     try {
@@ -159,45 +88,59 @@ function App() {
     }
   }, []);
 
-  const moveInNoteHistory = useCallback((offset: -1 | 1) => {
-    const destination = moveNoteHistory(noteHistoryRef.current, offset);
-    if (!destination) return;
-    void run(async () => {
-      await navigateToNoteById(destination.id, destination.index);
-    });
-  }, [navigateToNoteById, run]);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
+  const {
+    collection,
+    setCollection,
+    collectionError,
+    visibleNotes,
+    selectCollection,
+    bumpCollectionRevision,
+  } = useCollection({
+    notes: notes.notes,
+    isLoading: notes.isLoading,
+    isDirty: notes.isDirty,
+    saveCurrent: notes.saveCurrent,
+    refreshDashboard: dashboard.refresh,
+    closeSettings,
+  });
+
+  const {
+    noteHistory,
+    noteHistoryRef,
+    updateNoteHistory,
+    recordNoteNavigation,
+    navigateToNoteById,
+    moveInNoteHistory,
+  } = useNoteHistory({
+    selectNote: notes.selectNote,
+    run,
+    setCollection,
+  });
 
   const selectNote = useCallback((id: string) => {
     setSettingsOpen(false);
     void run(() => navigateToNoteById(id));
   }, [navigateToNoteById, run]);
 
-  const restoreCompleted = useCallback(async () => {
-    await Promise.all([
-      notes.resetAfterRestore(),
-      folders.reload(),
-      projects.reload(),
-      tags.reload(),
-      templates.reload(),
-    ]);
-    await Promise.all([
-      recent.refresh(),
-      dashboard.refresh(),
-    ]);
+  const handleRestoreCompleted = useCallback(() => {
     setCollection({ type: "dashboard" });
     updateNoteHistory(emptyNoteHistory);
-  }, [dashboard.refresh, folders.reload, notes.resetAfterRestore, projects.reload, recent.refresh, tags.reload, templates.reload, updateNoteHistory]);
+  }, [setCollection, updateNoteHistory]);
 
-  const selectCollection = useCallback((next: Collection) => {
-    setSettingsOpen(false);
-    if ((next.type === "home" || next.type === "dashboard" || next.type === "project") && notes.isDirty) {
-      void notes.saveCurrent().catch(() => undefined);
-    }
-    if (next.type === "dashboard") {
-      void dashboard.refresh().catch(() => undefined);
-    }
-    setCollection(next);
-  }, [dashboard.refresh, notes.isDirty, notes.saveCurrent]);
+  const { restoreCompleted } = useRestoreFlow({
+    resetNotesAfterRestore: notes.resetAfterRestore,
+    reloadFolders: folders.reload,
+    reloadProjects: projects.reload,
+    reloadTags: tags.reload,
+    reloadTemplates: templates.reload,
+    refreshRecentNotes: recent.refresh,
+    refreshDashboard: dashboard.refresh,
+    onRestored: handleRestoreCompleted,
+  });
 
   const selectSearchResult = useCallback((result: SearchResult) => {
     setQuery("");
@@ -259,7 +202,7 @@ function App() {
       if (projectId) {
         try {
           await projects.addNote(projectId, created.id);
-          setCollectionRevision((revision) => revision + 1);
+          bumpCollectionRevision();
         } catch (reason) {
           setActionError(`A nota foi criada, mas não foi associada ao projeto: ${String(reason)}`);
         }
@@ -463,11 +406,10 @@ function App() {
         onDeleteTag: deleteTag,
       }}
     >
-      {error && (
-        <div className="error-banner" role="alert">
-          <span>{error}</span><button aria-label="Fechar mensagem" onClick={() => { setActionError(null); notes.dismissError(); }}><X size={15} /></button>
-        </div>
-      )}
+      <ErrorBanner
+        message={error}
+        onDismiss={() => { setActionError(null); notes.dismissError(); }}
+      />
       <CommandPalette
         isOpen={isCommandPaletteOpen}
         query={commandPaletteQuery}
@@ -607,19 +549,19 @@ function App() {
               onCreateNoteFromLink={createNoteFromReference}
               onAddProject={async (projectId, noteId) => {
                 await projects.addNote(projectId, noteId);
-                setCollectionRevision((revision) => revision + 1);
+                bumpCollectionRevision();
               }}
               onRemoveProject={async (projectId, noteId) => {
                 await projects.removeNote(projectId, noteId);
-                setCollectionRevision((revision) => revision + 1);
+                bumpCollectionRevision();
               }}
               onAddTag={async (noteId, tagId) => {
                 await tags.addToNote(noteId, tagId);
-                setCollectionRevision((revision) => revision + 1);
+                bumpCollectionRevision();
               }}
               onRemoveTag={async (noteId, tagId) => {
                 await tags.removeFromNote(noteId, tagId);
-                setCollectionRevision((revision) => revision + 1);
+                bumpCollectionRevision();
               }}
             />
           )}
