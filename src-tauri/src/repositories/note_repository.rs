@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use crate::models::{note::Note, note_link::NoteLinkResolution};
+use crate::{
+    models::{note::Note, note_link::NoteLinkResolution},
+    repositories::search_repository,
+};
 
 #[derive(Debug)]
 struct ParsedWikiLink {
@@ -351,13 +354,29 @@ pub fn record_opened(connection: &Connection, note_id: &str) -> rusqlite::Result
 }
 
 pub fn search(connection: &Connection, query: &str) -> rusqlite::Result<Vec<Note>> {
-    let pattern = format!("%{query}%");
+    let query = query.trim();
+    if query.is_empty() {
+        return list(connection);
+    }
+    let Some(match_query) = search_repository::normalize_query(query) else {
+        return Ok(Vec::new());
+    };
     let mut statement = connection.prepare(
-        "SELECT id, folder_id, title, content, is_favorite, created_at, updated_at
-         FROM notes WHERE title LIKE ?1 OR content LIKE ?1
-         ORDER BY updated_at DESC, title COLLATE NOCASE",
+        "WITH matches AS (
+             SELECT rowid, entity_id
+             FROM search_index
+             WHERE search_index MATCH ?1 AND entity_type = 'note'
+         )
+         SELECT n.id, n.folder_id, n.title, n.content, n.is_favorite, n.created_at, n.updated_at
+         FROM matches m
+         INNER JOIN search_entity_rows r
+             ON r.search_rowid = m.rowid
+            AND r.entity_type = 'note'
+            AND r.entity_id = m.entity_id
+         INNER JOIN notes n ON n.id = r.entity_id
+         ORDER BY n.updated_at DESC, n.title COLLATE NOCASE",
     )?;
-    statement.query_map([pattern], map_note)?.collect()
+    statement.query_map([match_query], map_note)?.collect()
 }
 
 pub fn favorites(connection: &Connection) -> rusqlite::Result<Vec<Note>> {
@@ -442,10 +461,13 @@ mod tests {
 
     use super::{
         backfill_title_links, backlinks, bind_title_links, create, delete, get, link_resolutions,
-        recent, record_opened, sync_title_links, update,
+        recent, record_opened, search, sync_title_links, update,
     };
-    use crate::models::attachment::Attachment;
-    use crate::repositories::{attachment_repository, project_repository, tag_repository};
+    use crate::{
+        database::AppDatabase,
+        models::{attachment::Attachment, note::Note},
+        repositories::{attachment_repository, project_repository, tag_repository},
+    };
 
     fn install_test_schema(connection: &Connection) {
         connection
@@ -469,6 +491,19 @@ mod tests {
         let connection = Connection::open_in_memory().expect("in-memory database");
         install_test_schema(&connection);
         connection
+    }
+
+    fn search_connection() -> Connection {
+        let mut connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("enable foreign keys");
+        AppDatabase::run_migrations(&mut connection).expect("apply all migrations");
+        connection
+    }
+
+    fn ids(notes: &[Note]) -> Vec<&str> {
+        notes.iter().map(|note| note.id.as_str()).collect()
     }
 
     #[test]
@@ -792,5 +827,292 @@ mod tests {
             assert_eq!(items[0].id, "persistent-note");
         }
         std::fs::remove_file(path).expect("remove persistent test database");
+    }
+
+    #[test]
+    fn search_matches_note_title_and_content() {
+        let connection = search_connection();
+        create(
+            &connection,
+            "title-match",
+            None,
+            "Banco de Dados",
+            "Conteúdo introdutório",
+        )
+        .expect("create title match");
+        create(
+            &connection,
+            "content-match",
+            None,
+            "Guia",
+            "Introdução ao SQLite e índices",
+        )
+        .expect("create content match");
+        create(&connection, "unrelated", None, "Culinária", "Receitas")
+            .expect("create unrelated note");
+
+        let title_results = search(&connection, "Banco").expect("search by title");
+        assert_eq!(ids(&title_results), vec!["title-match"]);
+        assert_eq!(title_results[0].title, "Banco de Dados");
+
+        let content_results = search(&connection, "SQLite").expect("search by content");
+        assert_eq!(ids(&content_results), vec!["content-match"]);
+        assert_eq!(content_results[0].content, "Introdução ao SQLite e índices");
+    }
+
+    #[test]
+    fn search_matches_multiple_terms_across_title_and_content() {
+        let connection = search_connection();
+        create(
+            &connection,
+            "both",
+            None,
+            "Banco relacional",
+            "Conteúdo sobre SQLite e índices",
+        )
+        .expect("create matching note");
+        create(&connection, "single", None, "Banco", "Apenas um termo")
+            .expect("create single term note");
+
+        assert_eq!(
+            ids(&search(&connection, "banco SQLite").expect("search multiple terms")),
+            vec!["both"]
+        );
+        assert_eq!(
+            ids(&search(&connection, "SQLITE banco").expect("search reversed terms")),
+            vec!["both"]
+        );
+    }
+
+    #[test]
+    fn search_is_accent_insensitive_for_title_and_content() {
+        let connection = search_connection();
+        create(
+            &connection,
+            "accented",
+            None,
+            "Coração",
+            "Introdução à programação",
+        )
+        .expect("create accented note");
+
+        assert_eq!(
+            ids(&search(&connection, "coracao").expect("search unaccented title")),
+            vec!["accented"]
+        );
+        assert_eq!(
+            ids(&search(&connection, "coração").expect("search accented title")),
+            vec!["accented"]
+        );
+        assert_eq!(
+            ids(&search(&connection, "introducao programacao").expect("search unaccented content")),
+            vec!["accented"]
+        );
+    }
+
+    #[test]
+    fn search_handles_fts_operators_and_special_characters_safely() {
+        let connection = search_connection();
+        create(&connection, "safe", None, "Coração", "conteúdo").expect("create note");
+
+        assert!(
+            search(&connection, "\" OR *")
+                .expect("search operator-like query")
+                .is_empty()
+        );
+        assert!(
+            search(&connection, "!!! ---")
+                .expect("search punctuation-only query")
+                .is_empty()
+        );
+        assert!(
+            search(&connection, "%_")
+                .expect("search wildcard-like query")
+                .is_empty()
+        );
+        assert_eq!(
+            ids(&search(&connection, "\"Coração\"").expect("search quoted term")),
+            vec!["safe"]
+        );
+    }
+
+    #[test]
+    fn search_lists_all_notes_for_empty_queries_and_handles_termless_queries() {
+        let connection = search_connection();
+        create(&connection, "note", None, "Nota", "conteúdo").expect("create note");
+
+        assert_eq!(
+            ids(&search(&connection, "").expect("empty query")),
+            vec!["note"]
+        );
+        assert_eq!(
+            ids(&search(&connection, "   ").expect("blank query")),
+            vec!["note"]
+        );
+        assert!(
+            search(&connection, "!!!")
+                .expect("termless query")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_excludes_deleted_notes_and_removes_their_mapping() {
+        let connection = search_connection();
+        create(
+            &connection,
+            "removed",
+            None,
+            "Nota temporária",
+            "conteúdo exclusivo",
+        )
+        .expect("create note");
+        assert_eq!(
+            ids(&search(&connection, "temporaria").expect("search before delete")),
+            vec!["removed"]
+        );
+
+        assert!(delete(&connection, "removed").expect("delete note"));
+        assert!(
+            search(&connection, "temporaria")
+                .expect("search title after delete")
+                .is_empty()
+        );
+        assert!(
+            search(&connection, "exclusivo")
+                .expect("search content after delete")
+                .is_empty()
+        );
+        let mapping: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM search_entity_rows
+                 WHERE entity_type = 'note' AND entity_id = 'removed'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count mapping rows");
+        assert_eq!(mapping, 0);
+    }
+
+    #[test]
+    fn search_reflects_note_title_and_content_updates() {
+        let connection = search_connection();
+        create(
+            &connection,
+            "updated",
+            None,
+            "Original",
+            "primeiro conteúdo",
+        )
+        .expect("create note");
+        assert_eq!(
+            ids(&search(&connection, "original").expect("search old title")),
+            vec!["updated"]
+        );
+        assert_eq!(
+            ids(&search(&connection, "primeiro").expect("search old content")),
+            vec!["updated"]
+        );
+
+        update(
+            &connection,
+            "updated",
+            None,
+            "Atualizada",
+            "segundo conteúdo",
+        )
+        .expect("update note");
+
+        assert!(
+            search(&connection, "original")
+                .expect("search old title after update")
+                .is_empty()
+        );
+        assert!(
+            search(&connection, "primeiro")
+                .expect("search old content after update")
+                .is_empty()
+        );
+        assert_eq!(
+            ids(&search(&connection, "atualizada").expect("search new title")),
+            vec!["updated"]
+        );
+        assert_eq!(
+            ids(&search(&connection, "segundo").expect("search new content")),
+            vec!["updated"]
+        );
+    }
+
+    #[test]
+    fn search_isolates_note_results_from_other_indexed_entities() {
+        let connection = search_connection();
+        connection
+            .execute(
+                "INSERT INTO folders(id, name) VALUES ('folder', 'Termo compartilhado')",
+                [],
+            )
+            .expect("insert folder");
+        connection
+            .execute(
+                "INSERT INTO projects(id, name, description)
+                 VALUES ('project', 'Termo compartilhado', 'Descrição do projeto')",
+                [],
+            )
+            .expect("insert project");
+        connection
+            .execute(
+                "INSERT INTO tags(id, name) VALUES ('tag', 'Termo compartilhado')",
+                [],
+            )
+            .expect("insert tag");
+        connection
+            .execute(
+                "INSERT INTO tasks(id, project_id, title, description)
+                 VALUES ('task', 'project', 'Termo compartilhado', 'Descrição da tarefa')",
+                [],
+            )
+            .expect("insert task");
+        create(
+            &connection,
+            "note",
+            None,
+            "Termo compartilhado",
+            "Conteúdo da nota",
+        )
+        .expect("create note");
+
+        assert_eq!(
+            ids(&search(&connection, "compartilhado").expect("search shared term")),
+            vec!["note"]
+        );
+        assert!(
+            search(&connection, "tarefa")
+                .expect("search task-only term")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_preserves_updated_at_descending_order() {
+        let connection = search_connection();
+        create(&connection, "older", None, "Alvo antigo", "").expect("create older note");
+        create(&connection, "newer", None, "Alvo novo", "").expect("create newer note");
+        connection
+            .execute(
+                "UPDATE notes SET updated_at = '2025-01-01 00:00:00' WHERE id = 'older'",
+                [],
+            )
+            .expect("set older timestamp");
+        connection
+            .execute(
+                "UPDATE notes SET updated_at = '2025-01-02 00:00:00' WHERE id = 'newer'",
+                [],
+            )
+            .expect("set newer timestamp");
+
+        assert_eq!(
+            ids(&search(&connection, "alvo").expect("search ordered notes")),
+            vec!["newer", "older"]
+        );
     }
 }

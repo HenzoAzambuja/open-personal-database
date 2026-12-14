@@ -376,7 +376,7 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use super::{backlinks, create, delete, get, link_resolutions, update};
+    use super::{backlinks, create, delete, get, link_resolutions, search, update};
     use crate::{database::AppDatabase, repositories::note_repository};
 
     #[test]
@@ -471,6 +471,32 @@ mod tests {
             note_repository::recent(&connection).expect("load recent notes")[0].id,
             "opened-note"
         );
+    }
+
+    #[test]
+    fn searching_with_an_empty_query_lists_all_notes() {
+        let mut connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .expect("enable foreign keys");
+        AppDatabase::run_migrations(&mut connection).expect("run migrations");
+        note_repository::create(&connection, "first", None, "Primeira", "")
+            .expect("create first note");
+        note_repository::create(&connection, "second", None, "Segunda", "")
+            .expect("create second note");
+        let database = AppDatabase {
+            connection: Mutex::new(connection),
+            operation_lock: Mutex::new(()),
+            path: std::path::PathBuf::new(),
+        };
+
+        let mut results = search(&database, "   ")
+            .expect("search with empty query")
+            .into_iter()
+            .map(|note| note.id)
+            .collect::<Vec<_>>();
+        results.sort();
+        assert_eq!(results, vec!["first", "second"]);
     }
 
     #[test]
