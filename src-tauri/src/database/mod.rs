@@ -137,6 +137,14 @@ impl AppDatabase {
             transaction.commit()?;
         }
 
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 8 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../../migrations/008_note_templates.sql"))?;
+            transaction.pragma_update(None, "user_version", 8)?;
+            transaction.commit()?;
+        }
+
         Ok(())
     }
 }

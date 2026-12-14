@@ -4,8 +4,18 @@ import type { Project, ProjectStatus } from "../types/models";
 
 export function useProjects() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const reload = useCallback(async () => setProjects(await projectService.list()), []);
+  const reload = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const result = await projectService.list();
+      setProjects(result);
+      setError(null);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void reload().catch((reason: unknown) =>
@@ -33,5 +43,5 @@ export function useProjects() {
   const removeNote = useCallback((projectId: string, noteId: string) =>
     projectService.removeNote(projectId, noteId), []);
 
-  return { projects, error, reload, create, update, remove, setStatus, addNote, removeNote };
+  return { projects, isLoading, error, reload, create, update, remove, setStatus, addNote, removeNote };
 }

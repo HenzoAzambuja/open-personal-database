@@ -8,6 +8,20 @@ export interface Note {
   updated_at: string;
 }
 
+export interface NoteTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  icon: string;
+  content: string;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type NoteTemplateInput = Pick<NoteTemplate, "name" | "description" | "category" | "icon" | "content">;
+
 export type { NoteLinkResolution, NoteLinkTarget } from "../lib/noteLinks";
 
 export interface Folder {

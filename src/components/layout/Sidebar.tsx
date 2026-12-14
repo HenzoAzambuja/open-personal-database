@@ -1,14 +1,15 @@
 import { useState } from "react";
 import {
   ChevronDown, ChevronRight, FilePlus2, FileText, Folder, FolderPlus, Heart,
-  Layers3, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2, FolderKanban,
-  Pencil,
+  House, Layers3, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2,
+  FolderKanban, Pencil,
 } from "lucide-react";
 import type { Folder as FolderModel, Note, Project, Tag } from "../../types/models";
 import { RecentNotes } from "./RecentNotes";
 import { NoteListItem } from "./NoteListItem";
 
 export type Collection =
+  | { type: "home" }
   | { type: "dashboard" }
   | { type: "all" }
   | { type: "favorites" }
@@ -113,6 +114,9 @@ export function Sidebar(props: SidebarProps) {
         <button title="Criar nota" onClick={() => props.onCreateNote(null)}><Plus size={16} /></button>
       </div>
       <nav className="primary-nav">
+        <button className={active("home") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "home" })}>
+          <House size={16} /><span>Início</span>
+        </button>
         <button className={active("all") ? "nav-active" : ""} onClick={() => props.onSelectCollection({ type: "all" })}>
           <FileText size={16} /><span>Todas as notas</span>
         </button>
@@ -131,7 +135,7 @@ export function Sidebar(props: SidebarProps) {
         onSelectNote={props.onSelectNote}
         onDeleteNote={props.onDeleteNote}
       />
-      {props.collection.type !== "dashboard" && (
+      {props.collection.type !== "dashboard" && props.collection.type !== "home" && (
         <section className="collection-note-list">
           <div className="section-heading"><span>Notas nesta visualização</span><small>{props.visibleNotes.length}</small></div>
           {props.visibleNotes.map((note) => (

@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { CommandPalette } from "./components/command-palette/CommandPalette";
 import { Editor } from "./components/editor/Editor";
+import { HomePage } from "./components/home/HomePage";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Dashboard } from "./components/projects/Dashboard";
 import { ProjectDetails } from "./components/projects/ProjectDetails";
 import { ProjectEditDialog } from "./components/projects/ProjectEditDialog";
 import { SettingsPage } from "./components/settings/SettingsPage";
+import { TemplatesDialog } from "./components/templates/TemplatesDialog";
 import type { Collection } from "./components/layout/Sidebar";
+import { useCommandPalette } from "./hooks/useCommandPalette";
 import { useDashboard } from "./hooks/useDashboard";
 import { useFolders } from "./hooks/useFolders";
 import { useBacklinks } from "./hooks/useBacklinks";
@@ -15,9 +19,12 @@ import { useProjects } from "./hooks/useProjects";
 import { useRecentNotes } from "./hooks/useRecentNotes";
 import { useSearch } from "./hooks/useSearch";
 import { useTags } from "./hooks/useTags";
+import { useTemplates } from "./hooks/useTemplates";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { usePreferences } from "./hooks/usePreferences";
 import { resolveNoteLinkTarget } from "./lib/noteLinks";
+import { EMPTY_SEARCH_FILTERS } from "./lib/searchFilters";
+import { formatShortcut, isMacPlatform } from "./lib/shortcuts";
 import { confirmNoteDeletion } from "./lib/noteDeletion";
 import {
   appendNoteNavigation,
@@ -27,14 +34,8 @@ import {
   type NoteHistory,
 } from "./lib/noteHistory";
 import { noteService } from "./services/noteService";
-import type { Note, NoteLinkTarget, Project, SearchFilters, SearchResult } from "./types/models";
+import type { Note, NoteLinkTarget, NoteTemplate, Project, SearchFilters, SearchResult } from "./types/models";
 import "./App.css";
-
-const emptySearchFilters: SearchFilters = {
-  folderId: null, favoriteOnly: false, tagId: null, updatedAfter: null, updatedBefore: null,
-  projectStatus: null, projectId: null, taskStatus: null, taskPriority: null,
-  dueAfter: null, dueBefore: null, overdueOnly: false,
-};
 
 function App() {
   const notes = useNotes();
@@ -43,11 +44,23 @@ function App() {
   const projects = useProjects();
   const dashboard = useDashboard();
   const tags = useTags();
+  const templates = useTemplates();
+  const {
+    isOpen: isCommandPaletteOpen,
+    query: commandPaletteQuery,
+    usage: commandUsage,
+    setQuery: setCommandPaletteQuery,
+    open: openCommandPalette,
+    close: closeCommandPalette,
+    toggle: toggleCommandPalette,
+    recordUsage: recordCommandUsage,
+  } = useCommandPalette();
   const [query, setQuery] = useState("");
-  const [searchFilters, setSearchFilters] = useState<SearchFilters>(emptySearchFilters);
+  const [searchFilters, setSearchFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
   const search = useSearch(query, searchFilters);
-  const [collection, setCollection] = useState<Collection>({ type: "dashboard" });
+  const [collection, setCollection] = useState<Collection>({ type: "home" });
   const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
+  const [taskCreationSignal, setTaskCreationSignal] = useState(0);
   const [collectionNotes, setCollectionNotes] = useState<Note[]>([]);
   const [collectionRevision, setCollectionRevision] = useState(0);
   const [collectionError, setCollectionError] = useState<string | null>(null);
@@ -55,10 +68,13 @@ function App() {
   const [noteHistory, setNoteHistory] = useState<NoteHistory>(emptyNoteHistory);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectToEdit, setProjectToEdit] = useState<Project | null>(null);
+  const [templatesDialogMode, setTemplatesDialogMode] = useState<"select" | "manage" | "create" | null>(null);
+  const [initialTemplateId, setInitialTemplateId] = useState<string | null>(null);
   const noteHistoryRef = useRef(noteHistory);
   const pendingNoteDeletesRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const navigationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const creatingFromTemplateRef = useRef(false);
   const { preferences, resolvedTheme, savePreferences, resetPreferences } = usePreferences();
 
   const updateNoteHistory = useCallback((next: NoteHistory) => {
@@ -162,6 +178,7 @@ function App() {
       folders.reload(),
       projects.reload(),
       tags.reload(),
+      templates.reload(),
     ]);
     await Promise.all([
       recent.refresh(),
@@ -169,11 +186,11 @@ function App() {
     ]);
     setCollection({ type: "dashboard" });
     updateNoteHistory(emptyNoteHistory);
-  }, [dashboard.refresh, folders.reload, notes.resetAfterRestore, projects.reload, recent.refresh, tags.reload, updateNoteHistory]);
+  }, [dashboard.refresh, folders.reload, notes.resetAfterRestore, projects.reload, recent.refresh, tags.reload, templates.reload, updateNoteHistory]);
 
   const selectCollection = useCallback((next: Collection) => {
     setSettingsOpen(false);
-    if ((next.type === "dashboard" || next.type === "project") && notes.isDirty) {
+    if ((next.type === "home" || next.type === "dashboard" || next.type === "project") && notes.isDirty) {
       void notes.saveCurrent().catch(() => undefined);
     }
     if (next.type === "dashboard") {
@@ -184,7 +201,7 @@ function App() {
 
   const selectSearchResult = useCallback((result: SearchResult) => {
     setQuery("");
-    setSearchFilters(emptySearchFilters);
+    setSearchFilters(EMPTY_SEARCH_FILTERS);
     setTaskToOpen(result.entityType === "task" ? result.entityId : null);
     if (result.entityType === "note") {
       selectNote(result.entityId);
@@ -227,6 +244,38 @@ function App() {
       setCollection(folderId ? { type: "folder", id: folderId } : { type: "all" });
     });
   }, [navigateToNoteById, notes.createNote, run]);
+
+  const openTemplates = useCallback((mode: "select" | "manage" | "create" = "select", template?: NoteTemplate) => {
+    setInitialTemplateId(template?.id ?? null);
+    setTemplatesDialogMode(mode);
+  }, []);
+
+  const createNoteFromTemplate = useCallback(async (template: NoteTemplate, folderId: string | null, projectId: string | null) => {
+    if (creatingFromTemplateRef.current) return;
+    creatingFromTemplateRef.current = true;
+    try {
+      setSettingsOpen(false);
+      const created = await notes.createNote(folderId, template.name, template.content);
+      if (projectId) {
+        try {
+          await projects.addNote(projectId, created.id);
+          setCollectionRevision((revision) => revision + 1);
+        } catch (reason) {
+          setActionError(`A nota foi criada, mas não foi associada ao projeto: ${String(reason)}`);
+        }
+      }
+      setCollection({ type: "all" });
+      setTemplatesDialogMode(null);
+      try {
+        await navigateToNoteById(created.id);
+      } catch (reason) {
+        recordNoteNavigation(created.id);
+        setActionError(`A nota foi criada, mas não pôde ser recarregada: ${String(reason)}`);
+      }
+    } finally {
+      creatingFromTemplateRef.current = false;
+    }
+  }, [navigateToNoteById, notes.createNote, projects.addNote, recordNoteNavigation]);
 
   const createFolder = useCallback((parentId?: string | null) => {
     const name = window.prompt("Nome da nova pasta:")?.trim();
@@ -298,8 +347,28 @@ function App() {
     void run(notes.saveCurrent);
   }, [notes.saveCurrent, run]);
 
+  const createTaskInOpenProject = useCallback(() => {
+    if (collection.type !== "project") return;
+    setTaskCreationSignal((current) => current + 1);
+  }, [collection]);
+
+  const openSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    savePreferences({
+      ...preferences,
+      theme: resolvedTheme === "dark" ? "light" : "dark",
+    });
+  }, [preferences, resolvedTheme, savePreferences]);
+
+  const focusGlobalSearch = useCallback(() => {
+    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+  }, []);
+
   useKeyboardShortcuts(preferences.shortcuts, {
-    focusSearch: () => searchInputRef.current?.focus(),
+    focusSearch: toggleCommandPalette,
     saveNote: save,
   });
 
@@ -338,6 +407,7 @@ function App() {
     });
   }, [backlinks.refresh, navigateToNoteById, notes.createNote, run]);
 
+  const searchShortcutLabel = formatShortcut(preferences.shortcuts.focusSearch, isMacPlatform());
   const error = actionError || notes.error || folders.error || projects.error || tags.error || search.error || collectionError;
 
   return (
@@ -398,11 +468,57 @@ function App() {
           <span>{error}</span><button aria-label="Fechar mensagem" onClick={() => { setActionError(null); notes.dismissError(); }}><X size={15} /></button>
         </div>
       )}
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        query={commandPaletteQuery}
+        shortcutLabel={searchShortcutLabel}
+        theme={resolvedTheme}
+        canCreateTask={collection.type === "project"}
+        usage={commandUsage}
+        recentNotes={recent.recentNotes}
+        projects={projects.projects}
+        folders={folders.folders}
+        tags={tags.tags}
+        onQueryChange={setCommandPaletteQuery}
+        onClose={closeCommandPalette}
+        onRecordUsage={recordCommandUsage}
+        onCreateNote={() => createNote(null)}
+        onCreateProject={createProject}
+        onCreateTask={createTaskInOpenProject}
+        onNavigate={selectCollection}
+        onOpenSettings={openSettings}
+        onToggleTheme={toggleTheme}
+        onSearchNotes={focusGlobalSearch}
+        onOpenNote={selectNote}
+        onOpenSearchResult={selectSearchResult}
+        templates={templates.templates}
+        onUseTemplate={(template) => openTemplates("select", template)}
+        onManageTemplates={() => openTemplates("manage")}
+        onNewTemplate={() => openTemplates("create")}
+      />
       <ProjectEditDialog
         project={projectToEdit}
         onClose={() => setProjectToEdit(null)}
         onSave={updateProjectRecord}
       />
+      {templatesDialogMode && (
+        <TemplatesDialog
+          key={`${templatesDialogMode}:${initialTemplateId ?? ""}`}
+          initialMode={templatesDialogMode}
+          initialTemplateId={initialTemplateId}
+          templates={templates.templates}
+          notes={notes.notes}
+          folders={folders.folders}
+          projects={projects.projects}
+          isLoading={templates.isLoading}
+          loadError={templates.error}
+          onClose={() => setTemplatesDialogMode(null)}
+          onCreate={templates.create}
+          onUpdate={templates.update}
+          onDelete={templates.remove}
+          onUse={createNoteFromTemplate}
+        />
+      )}
       {settingsOpen ? (
         <SettingsPage
           preferences={preferences}
@@ -410,6 +526,31 @@ function App() {
           onResetPreferences={resetPreferences}
           onPrepareOperation={notes.saveCurrent}
           onRestored={restoreCompleted}
+        />
+      ) : collection.type === "home" ? (
+        <HomePage
+          recentNotes={recent.recentNotes}
+          recentLoading={recent.isLoading}
+          recentError={recent.error}
+          notes={notes.notes}
+          notesLoading={notes.isLoading}
+          notesError={notes.error}
+          projects={projects.projects}
+          projectsLoading={projects.isLoading}
+          projectsError={projects.error}
+          dashboardData={dashboard.data}
+          dashboardLoading={dashboard.isLoading}
+          dashboardError={dashboard.error}
+          searchShortcutLabel={searchShortcutLabel}
+          onFocusSearch={openCommandPalette}
+          onCreateNote={() => createNote(null)}
+          onUseTemplate={() => openTemplates("select")}
+          onSelectNote={selectNote}
+          onOpenAllNotes={() => selectCollection({ type: "all" })}
+          onOpenFavorites={() => selectCollection({ type: "favorites" })}
+          onOpenDashboard={() => selectCollection({ type: "dashboard" })}
+          onOpenProject={(projectId) => selectCollection({ type: "project", id: projectId })}
+          onCreateProject={createProject}
         />
       ) : collection.type === "dashboard" ? (
         <Dashboard
@@ -424,6 +565,7 @@ function App() {
         <ProjectDetails
           projectId={collection.id}
           taskIdToOpen={taskToOpen}
+          taskCreationSignal={taskCreationSignal}
           onTaskOpened={() => setTaskToOpen(null)}
           onBackToDashboard={() => selectCollection({ type: "dashboard" })}
           onSelectNote={selectNote}

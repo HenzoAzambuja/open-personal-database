@@ -61,7 +61,7 @@ export function ShortcutSettings({ shortcuts, onChange }: ShortcutSettingsProps)
       otherId !== id && areShortcutsConflicting(combination, shortcuts[otherId]),
     );
     if (conflictingId) {
-      setError(`Conflito com “${conflictingId === "focusSearch" ? "Focar busca global" : "Salvar nota atual"}”.`);
+      setError(`Conflito com “${conflictingId === "focusSearch" ? "Abrir paleta de comandos" : "Salvar nota atual"}”.`);
       return;
     }
 
@@ -74,16 +74,16 @@ export function ShortcutSettings({ shortcuts, onChange }: ShortcutSettingsProps)
     <section className="settings-section" aria-labelledby="shortcuts-heading">
       <div className="settings-section-heading">
         <h3 id="shortcuts-heading">Atalhos</h3>
-        <p>As combinações padrão mantêm Ctrl/Command+K para busca e Ctrl/Command+S para salvar.</p>
+        <p>As combinações padrão mantêm Ctrl/Command+K para a paleta de comandos e Ctrl/Command+S para salvar.</p>
       </div>
       <div className="shortcut-list">
         <div className="shortcut-row">
-          <div className="shortcut-copy"><strong>Focar busca global</strong><span>Move o foco para a busca de notas, projetos e tarefas.</span></div>
+          <div className="shortcut-copy"><strong>Abrir paleta de comandos</strong><span>Abre a paleta para buscar e executar comandos.</span></div>
           <button
             type="button"
             className={`shortcut-capture ${capturing === "focusSearch" ? "is-capturing" : ""}`}
             data-shortcut-capture
-            aria-label="Personalizar atalho para Focar busca global"
+            aria-label="Personalizar atalho para Abrir paleta de comandos"
             onClick={() => { setCapturing("focusSearch"); setError(null); }}
             onKeyDown={(event) => capturing === "focusSearch" && capture("focusSearch", event)}
           >

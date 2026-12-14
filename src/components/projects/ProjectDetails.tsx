@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   CalendarClock,
@@ -30,6 +30,7 @@ interface ProjectDetailsProps {
   onDeleteProject: (projectId: string) => Promise<void>;
   onDataChanged: () => Promise<void>;
   taskIdToOpen?: string | null;
+  taskCreationSignal?: number;
   onTaskOpened?: (taskId: string) => void;
 }
 
@@ -41,6 +42,7 @@ export function ProjectDetails({
   onDeleteProject,
   onDataChanged,
   taskIdToOpen = null,
+  taskCreationSignal = 0,
   onTaskOpened,
 }: ProjectDetailsProps) {
   const details = useProjectDetails(projectId);
@@ -53,6 +55,14 @@ export function ProjectDetails({
   const [projectStatus, setProjectStatus] = useState<ProjectStatus>("active");
   const [projectError, setProjectError] = useState<string | null>(null);
   const [isSavingProject, setIsSavingProject] = useState(false);
+  const handledTaskCreationSignalRef = useRef(taskCreationSignal);
+
+  useEffect(() => {
+    if (taskCreationSignal === handledTaskCreationSignalRef.current) return;
+    handledTaskCreationSignalRef.current = taskCreationSignal;
+    setEditingTask(null);
+    setTaskModalOpen(true);
+  }, [taskCreationSignal]);
 
   useEffect(() => {
     setFilters(defaultTaskFilters);

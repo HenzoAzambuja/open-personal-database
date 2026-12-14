@@ -160,7 +160,7 @@ describe("settings interface", () => {
     const onChange = vi.fn();
     const defaults = { ...DEFAULT_PREFERENCES.shortcuts };
     render(<ShortcutSettings shortcuts={defaults} onChange={onChange} />);
-    const capture = screen.getByRole("button", { name: "Personalizar atalho para Focar busca global" });
+    const capture = screen.getByRole("button", { name: "Personalizar atalho para Abrir paleta de comandos" });
     fireEvent.click(capture);
     fireEvent.keyDown(capture, { key: "x", ctrlKey: true });
     expect(onChange).toHaveBeenCalledWith({ ...defaults, focusSearch: "mod+x" });
@@ -168,7 +168,7 @@ describe("settings interface", () => {
     onChange.mockClear();
     const conflicting = { ...defaults, saveNote: "ctrl+x" };
     render(<ShortcutSettings shortcuts={conflicting} onChange={onChange} />);
-    const conflictCapture = screen.getAllByRole("button", { name: "Personalizar atalho para Focar busca global" }).at(-1)!;
+    const conflictCapture = screen.getAllByRole("button", { name: "Personalizar atalho para Abrir paleta de comandos" }).at(-1)!;
     fireEvent.click(conflictCapture);
     fireEvent.keyDown(conflictCapture, { key: "x", ctrlKey: true });
     expect(screen.getByRole("alert").textContent).toContain("Conflito");
@@ -180,7 +180,7 @@ describe("settings interface", () => {
   it("rejects reserved combinations and reports storage loading failures", async () => {
     const onChange = vi.fn();
     render(<ShortcutSettings shortcuts={DEFAULT_PREFERENCES.shortcuts} onChange={onChange} />);
-    const capture = screen.getByRole("button", { name: "Personalizar atalho para Focar busca global" });
+    const capture = screen.getByRole("button", { name: "Personalizar atalho para Abrir paleta de comandos" });
     fireEvent.click(capture);
     fireEvent.keyDown(capture, { key: "l", ctrlKey: true });
     expect(screen.getByRole("alert").textContent).toContain("reservada");

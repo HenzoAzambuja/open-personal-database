@@ -11,8 +11,8 @@ export interface ShortcutDefinition {
 export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: "focusSearch",
-    label: "Focar busca global",
-    description: "Move o foco para a busca de notas, projetos e tarefas.",
+    label: "Abrir paleta de comandos",
+    description: "Abre a paleta para buscar e executar comandos.",
     defaultCombination: "mod+k",
     allowInEditable: true,
   },

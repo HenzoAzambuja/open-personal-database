@@ -2,6 +2,7 @@ pub mod attachment;
 pub mod folder;
 pub mod note;
 pub mod note_link;
+pub mod note_template;
 pub mod project;
 pub mod search;
 pub mod storage;

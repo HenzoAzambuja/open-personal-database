@@ -21,7 +21,7 @@ afterEach(() => {
 
 const backupInfo: BackupInfo = {
   format_version: 1, created_at: "2025-01-10T10:00:00Z", application_version: "0.1.0",
-  database_schema_version: 7, attachment_count: 2, archive_size_bytes: 2048,
+  database_schema_version: 8, attachment_count: 2, archive_size_bytes: 2048,
 };
 const operationResult: BackupOperationResult = {
   completed_at: "2025-01-10T10:00:00Z", attachment_count: 2, backup_path: "backup.opd", safety_backup_path: "safety.opd",

@@ -15,7 +15,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::database::AppDatabase;
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
-const CURRENT_SCHEMA_VERSION: i32 = 7;
+const CURRENT_SCHEMA_VERSION: i32 = 8;
 const MIN_SUPPORTED_SCHEMA_VERSION: i32 = 2;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -1027,6 +1027,26 @@ fn validate_database_before_migration(
             "search_index_config",
             "search_entity_rows",
         ],
+        8 => &[
+            "folders",
+            "notes",
+            "projects",
+            "project_notes",
+            "tags",
+            "note_tags",
+            "attachments",
+            "recent_notes",
+            "tasks",
+            "search_index",
+            "search_index_content",
+            "search_index_data",
+            "search_index_idx",
+            "search_index_docsize",
+            "search_index_config",
+            "note_links",
+            "search_entity_rows",
+            "note_templates",
+        ],
         _ => return Err("A versÃ£o do esquema do backup nÃ£o Ã© suportada.".to_string()),
     };
     let actual_tables = sqlite_object_names(connection, "table")?;
@@ -1235,6 +1255,7 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "search_index_docsize",
         "search_index_config",
         "search_entity_rows",
+        "note_templates",
     ]
     .into_iter()
     .collect();
@@ -1251,6 +1272,7 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), String> {
         "idx_tasks_status_due",
         "idx_tasks_updated",
         "idx_note_links_target_source",
+        "idx_note_templates_builtin_name",
     ]
     .into_iter()
     .collect();
@@ -1884,6 +1906,88 @@ mod tests {
         assert_eq!(title, "Tarefa 1");
         assert_eq!(project_id, "proj-1");
         assert_eq!(status, "done");
+    }
+
+    #[test]
+    fn backup_round_trip_preserves_custom_templates() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(&data_dir).expect("data directory");
+        let database = test_database(&data_dir);
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection.execute(
+                "INSERT INTO note_templates (id, name, description, category, icon, content, is_builtin)
+                 VALUES ('custom-template', 'Custom', 'Description', 'Work', 'FileText', '# Body', 0)",
+                [],
+            ).expect("insert custom template");
+        }
+        let backup_path = directory.0.join("templates.opd");
+        export(&database, backup_path.to_str().expect("backup path")).expect("export backup");
+        {
+            let connection = database.connection.lock().expect("database lock");
+            connection
+                .execute(
+                    "DELETE FROM note_templates WHERE id = 'custom-template'",
+                    [],
+                )
+                .expect("delete custom template");
+        }
+        restore(&database, backup_path.to_str().expect("backup path")).expect("restore backup");
+        let connection = database.connection.lock().expect("database lock");
+        let content: String = connection
+            .query_row(
+                "SELECT content FROM note_templates WHERE id = 'custom-template'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("custom template restored");
+        assert_eq!(content, "# Body");
+    }
+
+    #[test]
+    fn schema_v7_backup_migrates_with_native_templates() {
+        let directory = TestDirectory::create();
+        let database_path = directory.0.join("schema-v7.sqlite3");
+        let connection = Connection::open(&database_path).expect("create schema v7 database");
+        for migration in [
+            include_str!("../../migrations/001_initial.sql"),
+            include_str!("../../migrations/002_query_indexes.sql"),
+            include_str!("../../migrations/003_recent_notes.sql"),
+            include_str!("../../migrations/004_tasks.sql"),
+            include_str!("../../migrations/005_search_fts.sql"),
+            include_str!("../../migrations/006_note_links.sql"),
+            include_str!("../../migrations/007_search_row_mapping.sql"),
+        ] {
+            connection
+                .execute_batch(migration)
+                .expect("apply legacy migration");
+        }
+        connection
+            .pragma_update(None, "user_version", 7)
+            .expect("set schema version");
+        connection.execute("INSERT INTO notes (id, title, content) VALUES ('legacy-note', 'Legacy', 'Preserved')", [])
+            .expect("insert legacy note");
+        drop(connection);
+
+        upgrade_backup_database(&database_path, 7).expect("upgrade schema v7 backup");
+        let connection = Connection::open(&database_path).expect("open upgraded backup");
+        let template_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM note_templates WHERE is_builtin = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("native templates seeded");
+        let note_content: String = connection
+            .query_row(
+                "SELECT content FROM notes WHERE id = 'legacy-note'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("legacy note preserved");
+        assert_eq!(template_count, 6);
+        assert_eq!(note_content, "Preserved");
     }
 
     #[test]

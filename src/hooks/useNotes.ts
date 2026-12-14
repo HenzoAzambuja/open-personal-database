@@ -117,9 +117,9 @@ export function useNotes() {
   );
 
   const createNote = useCallback(
-    async (folderId: string | null = null, title = "Nova nota") => {
+    async (folderId: string | null = null, title = "Nova nota", content = "") => {
       await saveCurrent();
-      const note = await noteService.create(title, "", folderId);
+      const note = await noteService.create(title, content, folderId);
       setNotes((current) => [note, ...current]);
       draftRef.current = note;
       versionRef.current += 1;

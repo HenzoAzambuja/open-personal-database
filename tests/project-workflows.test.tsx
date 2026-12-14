@@ -86,6 +86,24 @@ describe("ProjectDetails", () => {
     fireEvent.click(screen.getByRole("button", { name: "Salvar projeto" }));
     await waitFor(() => expect(onUpdateProject).toHaveBeenCalledWith(expect.objectContaining({ name: "Projeto Renomeado" })));
   });
+
+  it("opens the existing task form when the command palette requests a new task", () => {
+    projectDetailsMock.mockReturnValue(details);
+    const props = {
+      projectId: project.id,
+      onBackToDashboard: vi.fn(),
+      onSelectNote: vi.fn(),
+      onUpdateProject: vi.fn(),
+      onDeleteProject: vi.fn(),
+      onDataChanged: vi.fn(),
+    };
+    const view = render(<ProjectDetails {...props} taskCreationSignal={0} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    view.rerender(<ProjectDetails {...props} taskCreationSignal={1} />);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Criar tarefa" })).toBeTruthy();
+  });
 });
 
 describe("TaskForm", () => {

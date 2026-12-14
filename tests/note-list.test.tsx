@@ -67,6 +67,18 @@ describe("note lists", () => {
     expect(props.onSelectCollection).toHaveBeenCalledWith({ type: "all" });
   });
 
+  it("renders and selects the home collection without the note list", () => {
+    const { props } = renderSidebar({ collection: { type: "home" } });
+    const homeButton = screen.getByRole("button", { name: /Início/ });
+
+    expect(homeButton.classList.contains("nav-active")).toBe(true);
+    expect(document.querySelector(".collection-note-list")).toBeNull();
+
+    fireEvent.click(homeButton);
+
+    expect(props.onSelectCollection).toHaveBeenCalledWith({ type: "home" });
+  });
+
   it("shows every note supplied by the all-notes collection, including notes without a folder", () => {
     const notes = [
       createNote("loose", { title: "Nota independente" }),

@@ -3,6 +3,7 @@ pub mod backup_service;
 pub mod database_service;
 pub mod folder_service;
 pub mod note_service;
+pub mod note_template_service;
 pub mod project_service;
 pub mod search_service;
 pub mod storage_service;

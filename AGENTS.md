@@ -87,7 +87,7 @@ Mantenha comandos IPC finos. Regras de negócio pertencem aos services; SQL pert
 
 ## 5. Banco de dados e migrations
 
-O schema atual está na versão **7** (`PRAGMA user_version`). As migrations existentes são:
+O schema atual está na versão **8** (`PRAGMA user_version`). As migrations existentes são:
 
 1. `001_initial.sql`
 2. `002_query_indexes.sql`
@@ -96,6 +96,7 @@ O schema atual está na versão **7** (`PRAGMA user_version`). As migrations exi
 5. `005_search_fts.sql`
 6. `006_note_links.sql`
 7. `007_search_row_mapping.sql`
+8. `008_note_templates.sql`
 
 Regras obrigatórias:
 
@@ -123,7 +124,7 @@ Antes de alterar uma destas áreas, leia os services, repositories, hooks e test
 - **Preferências:** são locais no `localStorage`, normalizadas e validadas por `src/lib/preferences.ts`; não presuma que estejam incluídas nos backups SQLite.
 - **Anexos:** arquivos gerenciados ficam em `app_data_dir/attachments`; o banco armazena caminhos relativos gerenciados pelo backend. O frontend não escolhe paths de destino. Referências de imagem no Markdown usam `attachment:<uuid>`; links para outros anexos são tratados pela aplicação.
 - **Markdown:** o preview usa `marked` e sanitização por DOMPurify. Links externos permitidos são HTTP/HTTPS validados; links relativos, `file:`, `javascript:` e esquemas não suportados não devem navegar o WebView. A extensão `:::toggle` e checklists GFM fazem parte do comportamento existente.
-- **Backups:** extensão `.opd`; o arquivo é um ZIP com `manifest.json`, `database.sqlite` e anexos gerenciados. `format_version` atual é **1**. O schema SQLite atual é **7**; o importador aceita schemas **2 a 7** e migra schemas antigos suportados para o atual durante a validação. Não confunda versão do formato do arquivo com versão do schema do banco.
+- **Backups:** extensão `.opd`; o arquivo é um ZIP com `manifest.json`, `database.sqlite` e anexos gerenciados. `format_version` atual é **1**. O schema SQLite atual é **8**; o importador aceita schemas **2 a 8** e migra schemas antigos suportados para o atual durante a validação. Não confunda versão do formato do arquivo com versão do schema do banco.
 - **Restauração:** a validação ocorre antes da substituição dos dados. A restauração cria backup de segurança e contém lógica de recuperação/rollback para banco e anexos. Preserve esse fluxo e seus limites.
 - **Offline/local-first:** não adicione sincronização entre dispositivos ou dependência de serviço remoto sem solicitação explícita.
 
@@ -149,7 +150,10 @@ Arquivos atualmente cobertos por Vitest:
 
 - `backlinks-hook.test.tsx`
 - `backup-attachment.test.tsx`
+- `command-palette.test.tsx`
 - `editor-preferences.test.tsx`
+- `home-helpers.test.ts`
+- `home-page.test.tsx`
 - `markdown-editor-ui.test.tsx`
 - `markdown-editor.test.ts`
 - `note-deletion.test.tsx`
@@ -159,6 +163,8 @@ Arquivos atualmente cobertos por Vitest:
 - `project-workflows.test.tsx`
 - `search-refresh.test.tsx`
 - `settings.test.tsx`
+- `template-note-creation.test.tsx`
+- `templates.test.tsx`
 
 ### Testes Node.js em `tests/`
 
