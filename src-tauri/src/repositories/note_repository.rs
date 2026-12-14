@@ -4,7 +4,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::{
-    models::{note::Note, note_link::NoteLinkResolution},
+    models::{
+        note::{Note, NoteSearchResult},
+        note_link::NoteLinkResolution,
+    },
     repositories::search_repository,
 };
 
@@ -80,6 +83,17 @@ fn title_index_from_connection(
         }
     }
     Ok(titles)
+}
+
+fn map_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSearchResult> {
+    Ok(NoteSearchResult {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        folder_id: row.get(2)?,
+        is_favorite: row.get::<_, i64>(3)? != 0,
+        updated_at: row.get(4)?,
+        snippet: row.get(5)?,
+    })
 }
 
 fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
@@ -353,21 +367,26 @@ pub fn record_opened(connection: &Connection, note_id: &str) -> rusqlite::Result
     Ok(())
 }
 
-pub fn search(connection: &Connection, query: &str) -> rusqlite::Result<Vec<Note>> {
+pub fn search(connection: &Connection, query: &str) -> rusqlite::Result<Vec<NoteSearchResult>> {
     let query = query.trim();
     if query.is_empty() {
-        return list(connection);
+        let mut statement = connection.prepare(
+            "SELECT id, title, folder_id, is_favorite, updated_at, substr(content, 1, 200)
+             FROM notes ORDER BY updated_at DESC, title COLLATE NOCASE",
+        )?;
+        return statement.query_map([], map_search_result)?.collect();
     }
     let Some(match_query) = search_repository::normalize_query(query) else {
         return Ok(Vec::new());
     };
     let mut statement = connection.prepare(
         "WITH matches AS (
-             SELECT rowid, entity_id
+             SELECT rowid, entity_id,
+                    snippet(search_index, 3, '<mark>', '</mark>', ' … ', 18) AS snippet
              FROM search_index
              WHERE search_index MATCH ?1 AND entity_type = 'note'
          )
-         SELECT n.id, n.folder_id, n.title, n.content, n.is_favorite, n.created_at, n.updated_at
+         SELECT n.id, n.title, n.folder_id, n.is_favorite, n.updated_at, m.snippet
          FROM matches m
          INNER JOIN search_entity_rows r
              ON r.search_rowid = m.rowid
@@ -376,7 +395,9 @@ pub fn search(connection: &Connection, query: &str) -> rusqlite::Result<Vec<Note
          INNER JOIN notes n ON n.id = r.entity_id
          ORDER BY n.updated_at DESC, n.title COLLATE NOCASE",
     )?;
-    statement.query_map([match_query], map_note)?.collect()
+    statement
+        .query_map([match_query], map_search_result)?
+        .collect()
 }
 
 pub fn favorites(connection: &Connection) -> rusqlite::Result<Vec<Note>> {
@@ -461,11 +482,11 @@ mod tests {
 
     use super::{
         backfill_title_links, backlinks, bind_title_links, create, delete, get, link_resolutions,
-        recent, record_opened, search, sync_title_links, update,
+        recent, record_opened, search, set_favorite, sync_title_links, update,
     };
     use crate::{
         database::AppDatabase,
-        models::{attachment::Attachment, note::Note},
+        models::{attachment::Attachment, note::NoteSearchResult},
         repositories::{attachment_repository, project_repository, tag_repository},
     };
 
@@ -502,8 +523,8 @@ mod tests {
         connection
     }
 
-    fn ids(notes: &[Note]) -> Vec<&str> {
-        notes.iter().map(|note| note.id.as_str()).collect()
+    fn ids(results: &[NoteSearchResult]) -> Vec<&str> {
+        results.iter().map(|result| result.id.as_str()).collect()
     }
 
     #[test]
@@ -854,10 +875,14 @@ mod tests {
         let title_results = search(&connection, "Banco").expect("search by title");
         assert_eq!(ids(&title_results), vec!["title-match"]);
         assert_eq!(title_results[0].title, "Banco de Dados");
+        assert_eq!(title_results[0].folder_id, None);
+        assert!(!title_results[0].is_favorite);
+        assert!(!title_results[0].updated_at.is_empty());
 
         let content_results = search(&connection, "SQLite").expect("search by content");
         assert_eq!(ids(&content_results), vec!["content-match"]);
-        assert_eq!(content_results[0].content, "Introdução ao SQLite e índices");
+        assert_eq!(content_results[0].title, "Guia");
+        assert!(content_results[0].snippet.contains("<mark>SQLite</mark>"));
     }
 
     #[test]
@@ -941,10 +966,12 @@ mod tests {
         let connection = search_connection();
         create(&connection, "note", None, "Nota", "conteúdo").expect("create note");
 
-        assert_eq!(
-            ids(&search(&connection, "").expect("empty query")),
-            vec!["note"]
-        );
+        let empty_results = search(&connection, "").expect("empty query");
+        assert_eq!(ids(&empty_results), vec!["note"]);
+        assert_eq!(empty_results[0].title, "Nota");
+        assert_eq!(empty_results[0].folder_id, None);
+        assert!(!empty_results[0].is_favorite);
+        assert_eq!(empty_results[0].snippet, "conteúdo");
         assert_eq!(
             ids(&search(&connection, "   ").expect("blank query")),
             vec!["note"]
@@ -1114,5 +1141,82 @@ mod tests {
             ids(&search(&connection, "alvo").expect("search ordered notes")),
             vec!["newer", "older"]
         );
+    }
+
+    #[test]
+    fn search_uses_title_as_tie_breaker_for_equal_updated_at() {
+        let connection = search_connection();
+        create(&connection, "zeta", None, "Alvo zeta", "").expect("create zeta note");
+        create(&connection, "alpha", None, "Alvo Alpha", "").expect("create alpha note");
+        create(&connection, "beta", None, "Alvo beta", "").expect("create beta note");
+        connection
+            .execute("UPDATE notes SET updated_at = '2025-01-01 00:00:00'", [])
+            .expect("set equal timestamps");
+
+        assert_eq!(
+            ids(&search(&connection, "alvo").expect("search notes with equal timestamps")),
+            vec!["alpha", "beta", "zeta"]
+        );
+    }
+
+    #[test]
+    fn search_returns_summary_without_content_for_large_notes() {
+        let connection = search_connection();
+        connection
+            .execute(
+                "INSERT INTO folders(id, name) VALUES ('folder', 'Pasta')",
+                [],
+            )
+            .expect("insert folder");
+        let large_content = format!(
+            "{} alvo {}",
+            "palavra ".repeat(20_000),
+            "palavra ".repeat(20_000)
+        );
+        create(
+            &connection,
+            "large",
+            Some("folder"),
+            "Nota grande",
+            &large_content,
+        )
+        .expect("create large note");
+        assert!(set_favorite(&connection, "large", true).expect("favorite large note"));
+
+        let results = search(&connection, "alvo").expect("search large note by content");
+        assert_eq!(ids(&results), vec!["large"]);
+        assert_eq!(results[0].title, "Nota grande");
+        assert_eq!(results[0].folder_id.as_deref(), Some("folder"));
+        assert!(results[0].is_favorite);
+        assert!(results[0].snippet.contains("<mark>alvo</mark>"));
+        assert!(results[0].snippet.len() < large_content.len());
+
+        let serialized = serde_json::to_value(&results[0]).expect("serialize search result");
+        let object = serialized.as_object().expect("serialized result object");
+        assert!(!object.contains_key("content"));
+        assert!(!object.contains_key("created_at"));
+        let mut keys = object.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "folder_id",
+                "id",
+                "is_favorite",
+                "snippet",
+                "title",
+                "updated_at"
+            ]
+        );
+        assert!(
+            serde_json::to_string(&results[0])
+                .expect("serialize search result to string")
+                .len()
+                < 1_000
+        );
+
+        let empty_results = search(&connection, "").expect("empty search over large note");
+        assert_eq!(ids(&empty_results), vec!["large"]);
+        assert_eq!(empty_results[0].snippet.chars().count(), 200);
     }
 }

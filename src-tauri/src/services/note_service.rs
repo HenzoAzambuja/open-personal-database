@@ -1,6 +1,9 @@
 use crate::{
     database::AppDatabase,
-    models::{note::Note, note_link::NoteLinkResolution},
+    models::{
+        note::{Note, NoteSearchResult},
+        note_link::NoteLinkResolution,
+    },
     repositories::{attachment_repository, folder_repository, note_repository},
     services::attachment_service,
 };
@@ -102,13 +105,10 @@ pub fn recent(db: &AppDatabase) -> Result<Vec<Note>, String> {
         .map_err(|error| format!("Falha ao carregar notas recentes: {error}"))
 }
 
-pub fn search(db: &AppDatabase, query: &str) -> Result<Vec<Note>, String> {
-    let query = query.trim();
-    if query.is_empty() {
-        return list(db);
-    }
+pub fn search(db: &AppDatabase, query: &str) -> Result<Vec<NoteSearchResult>, String> {
     let connection = db.connection.lock().map_err(|error| error.to_string())?;
-    note_repository::search(&connection, query).map_err(|error| format!("Falha na busca: {error}"))
+    note_repository::search(&connection, query.trim())
+        .map_err(|error| format!("Falha na busca: {error}"))
 }
 
 pub fn favorites(db: &AppDatabase) -> Result<Vec<Note>, String> {

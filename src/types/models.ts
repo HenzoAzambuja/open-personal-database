@@ -8,6 +8,15 @@ export interface Note {
   updated_at: string;
 }
 
+export interface NoteSearchResult {
+  id: string;
+  title: string;
+  folder_id: string | null;
+  is_favorite: boolean;
+  updated_at: string;
+  snippet: string;
+}
+
 export interface NoteTemplate {
   id: string;
   name: string;

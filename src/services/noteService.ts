@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Note, NoteLinkResolution } from "../types/models";
+import type { Note, NoteLinkResolution, NoteSearchResult } from "../types/models";
 
 export const noteService = {
   list: () => invoke<Note[]>("list_notes"),
@@ -21,7 +21,7 @@ export const noteService = {
     }),
   delete: (id: string) => invoke<void>("delete_note", { id }),
   favorites: () => invoke<Note[]>("list_favorite_notes"),
-  search: (query: string) => invoke<Note[]>("search_notes", { query }),
+  search: (query: string) => invoke<NoteSearchResult[]>("search_notes", { query }),
   setFavorite: (id: string, favorite: boolean) =>
     invoke<void>("set_note_favorite", { id, favorite }),
   inProject: (projectId: string) =>

@@ -2,7 +2,10 @@ use tauri::State;
 
 use crate::{
     database::AppDatabase,
-    models::{note::Note, note_link::NoteLinkResolution},
+    models::{
+        note::{Note, NoteSearchResult},
+        note_link::NoteLinkResolution,
+    },
     services::note_service,
 };
 
@@ -105,7 +108,10 @@ pub fn list_note_tag_ids(
 }
 
 #[tauri::command]
-pub fn search_notes(db: State<'_, AppDatabase>, query: String) -> Result<Vec<Note>, String> {
+pub fn search_notes(
+    db: State<'_, AppDatabase>,
+    query: String,
+) -> Result<Vec<NoteSearchResult>, String> {
     note_service::search(&db, &query)
 }
 
