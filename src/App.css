@@ -2061,6 +2061,7 @@ select:focus-visible {
 
 .settings-feedback { margin: 12px 0; padding: 9px 11px; border: 1px solid; border-radius: 6px; font-size: var(--font-size-settings-body); line-height: 1.5; }
 .settings-feedback-error { border-color: var(--ui-border-763f43); color: var(--ui-foreground-f1b3b0); background: var(--ui-surface-3a2024); }
+.settings-feedback-success { border-color: var(--ui-border-355a49); color: var(--ui-foreground-a4d3bc); background: var(--ui-surface-1d3028); }
 .settings-loading { display: flex; align-items: center; gap: 8px; min-height: 66px; color: var(--ui-foreground-92939e); font-size: var(--font-size-settings-status); }
 
 .storage-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -2069,7 +2070,20 @@ select:focus-visible {
 .storage-summary-card span { color: var(--ui-foreground-8f909a); font-size: var(--font-size-settings-helper); }
 .storage-summary-card strong { color: var(--ui-foreground-e3e1e9); font-size: var(--font-size-settings-value); font-weight: 600; }
 .storage-summary-card small { grid-column: 2; color: var(--ui-foreground-777984); font-size: var(--font-size-settings-helper); }
+.storage-backup-summary { position: relative; padding-right: 48px; }
+.storage-backup-summary > span { padding-right: 8px; }
+.storage-backup-manage { position: absolute; top: 8px; right: 8px; width: 27px; height: 27px; }
 .storage-summary-total { border-color: var(--ui-border-584679); background: var(--ui-surface-30283e); }
+.managed-backups-dialog { width: min(620px, 100%); }
+.managed-backups-empty { padding: 18px 10px; color: var(--ui-foreground-92939e); font-size: var(--font-size-settings-body); text-align: center; }
+.managed-backups-list { display: grid; max-height: min(52vh, 460px); overflow-y: auto; gap: 7px; margin: 16px 0; padding: 0; list-style: none; }
+.managed-backups-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 10px; border: 1px solid var(--ui-border-292a31); border-radius: 6px; background: var(--ui-surface-191a1f); }
+.managed-backups-list li > div { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+.managed-backups-list strong { overflow: hidden; color: var(--ui-foreground-c7c1d3); font-size: var(--font-size-settings-body); text-overflow: ellipsis; white-space: nowrap; }
+.managed-backups-list small { color: var(--ui-foreground-858691); font-size: var(--font-size-settings-helper); }
+.managed-backups-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.settings-danger-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 31px; padding: 0 10px; border: 1px solid var(--ui-border-763f43); border-radius: 5px; color: var(--ui-foreground-f1b3b0); background: var(--ui-surface-3a2024); font-size: var(--font-size-settings-body); }
+.settings-danger-button:hover:not(:disabled) { filter: brightness(1.12); }
 .storage-path-list { display: grid; margin-top: 14px; }
 .storage-path-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 11px 0; border-bottom: 1px solid var(--ui-border-292a31); }
 .storage-path-row > div { display: flex; min-width: 0; flex-direction: column; gap: 5px; }

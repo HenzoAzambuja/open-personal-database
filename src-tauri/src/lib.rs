@@ -23,6 +23,9 @@ pub fn run() {
         // Registra os comandos disponíveis para o frontend
         .invoke_handler(tauri::generate_handler![
             commands::backup::create_backup,
+            commands::backup::list_managed_backups,
+            commands::backup::delete_managed_backup,
+            commands::backup::delete_all_managed_backups,
             commands::backup::inspect_backup,
             commands::backup::restore_backup,
             commands::database::get_database_status,

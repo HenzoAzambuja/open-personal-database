@@ -10,9 +10,12 @@ import { useKeyboardShortcuts } from "../src/hooks/useKeyboardShortcuts";
 import { preferencesStore } from "../src/services/preferencesService";
 import type { StorageInfo } from "../src/types/preferences";
 
-const { getInfoMock, openPathMock } = vi.hoisted(() => ({
+const { getInfoMock, openPathMock, listManagedMock, deleteManagedMock, deleteAllManagedMock } = vi.hoisted(() => ({
   getInfoMock: vi.fn(),
   openPathMock: vi.fn(),
+  listManagedMock: vi.fn(),
+  deleteManagedMock: vi.fn(),
+  deleteAllManagedMock: vi.fn(),
 }));
 
 vi.mock("../src/services/storageService", () => ({
@@ -20,6 +23,12 @@ vi.mock("../src/services/storageService", () => ({
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: openPathMock }));
+vi.mock("../src/services/backupService", () => ({
+  backupService: {
+    create: vi.fn(), inspect: vi.fn(), restore: vi.fn(),
+    listManaged: listManagedMock, deleteManaged: deleteManagedMock, deleteAllManaged: deleteAllManagedMock,
+  },
+}));
 
 const storageInfo: StorageInfo = {
   dataDirectory: "C:\\Users\\user\\AppData\\Roaming\\OPD",
@@ -90,6 +99,9 @@ describe("settings interface", () => {
     Object.defineProperty(window, "matchMedia", { configurable: true, value: () => media });
     document.documentElement.dataset.theme = "light";
     getInfoMock.mockResolvedValue(storageInfo);
+    listManagedMock.mockResolvedValue([{ fileName: "safety.opd", sizeBytes: 2048, createdAt: "2025-01-10T10:00:00Z" }]);
+    deleteManagedMock.mockResolvedValue(undefined);
+    deleteAllManagedMock.mockResolvedValue({ deletedCount: 1, failures: [] });
   });
 
   it("applies and persists theme changes, follows system changes, and navigates categories", async () => {
@@ -178,6 +190,55 @@ describe("settings interface", () => {
     getInfoMock.mockRejectedValueOnce(new Error("permission denied"));
     render(<StorageSettings onPrepareOperation={async () => undefined} onRestored={async () => undefined} />);
     expect((await screen.findByRole("alert")).textContent).toContain("permission denied");
+  });
+
+  it("confirms individual backup deletion and refreshes the storage summary", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const updatedInfo = { ...storageInfo, totalSizeBytes: 6144, backups: { ...storageInfo.backups, count: 0, sizeBytes: 0 } };
+    getInfoMock.mockResolvedValueOnce(storageInfo).mockResolvedValueOnce(updatedInfo);
+    listManagedMock.mockResolvedValueOnce([{ fileName: "safety.opd", sizeBytes: 2048, createdAt: null }]).mockResolvedValueOnce([]);
+    render(<StorageSettings onPrepareOperation={async () => undefined} onRestored={async () => undefined} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Gerenciar backups de segurança" }));
+    expect(await screen.findByText("safety.opd")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Excluir backup safety.opd" }));
+
+    await waitFor(() => expect(deleteManagedMock).toHaveBeenCalledWith("safety.opd"));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(await screen.findByText("0 arquivo(s) gerenciado(s)")).toBeTruthy();
+    expect(screen.getByText("6.0 KiB")).toBeTruthy();
+    expect(screen.getByText(/Backup "safety.opd" excluído/)).toBeTruthy();
+  });
+
+  it("confirms bulk backup deletion and reports partial failures", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    listManagedMock.mockResolvedValue([{ fileName: "safety.opd", sizeBytes: 2048, createdAt: null }]);
+    deleteAllManagedMock.mockResolvedValue({
+      deletedCount: 0,
+      failures: [{ fileName: "safety.opd", error: "acesso negado" }],
+    });
+    render(<StorageSettings onPrepareOperation={async () => undefined} onRestored={async () => undefined} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Gerenciar backups de segurança" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Excluir todos" }));
+
+    await waitFor(() => expect(deleteAllManagedMock).toHaveBeenCalledOnce());
+    expect((await screen.findByRole("alert")).textContent).toContain("acesso negado");
+  });
+
+  it("shows the empty backup state and disables bulk deletion", async () => {
+    getInfoMock.mockResolvedValue({
+      ...storageInfo,
+      totalSizeBytes: storageInfo.databaseSizeBytes + storageInfo.attachmentSizeBytes,
+      backups: { ...storageInfo.backups, count: 0, sizeBytes: 0 },
+    });
+    listManagedMock.mockResolvedValue([]);
+    render(<StorageSettings onPrepareOperation={async () => undefined} onRestored={async () => undefined} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Gerenciar backups de segurança" }));
+
+    expect(await screen.findByText("Não há backups de segurança gerenciados.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Excluir todos" })).toHaveProperty("disabled", true);
   });
 
   it("updates editor preferences without mutating note content", () => {

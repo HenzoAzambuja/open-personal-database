@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { Database, FolderOpen, HardDrive, LoaderCircle, Paperclip, RefreshCw, TriangleAlert } from "lucide-react";
+import { Database, FolderOpen, HardDrive, LoaderCircle, Paperclip, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { BackupSettings } from "./BackupSettings";
+import { ManagedBackupsDialog } from "./ManagedBackupsDialog";
 import { storageService } from "../../services/storageService";
 import type { StorageInfo } from "../../types/preferences";
 
@@ -27,14 +28,17 @@ export function StorageSettings({ onPrepareOperation, onRestored }: StorageSetti
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [manageBackupsOpen, setManageBackupsOpen] = useState(false);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<boolean> => {
     setLoading(true);
     setError(null);
     try {
       setInfo(await storageService.getInfo());
+      return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
     } finally {
       setLoading(false);
     }
@@ -69,7 +73,7 @@ export function StorageSettings({ onPrepareOperation, onRestored }: StorageSetti
           <div className="storage-summary-grid">
             <article className="storage-summary-card"><Database size={17} /><span>Banco de dados</span><strong>{formatSize(info.databaseSizeBytes)}</strong></article>
             <article className="storage-summary-card"><Paperclip size={17} /><span>Anexos</span><strong>{formatSize(info.attachmentSizeBytes)}</strong><small>{info.attachmentCount} arquivo(s) · {info.attachmentRecordCount} registro(s)</small></article>
-            <article className="storage-summary-card"><HardDrive size={17} /><span>Backups de segurança</span><strong>{formatSize(info.backups.sizeBytes)}</strong><small>{info.backups.count} arquivo(s) gerenciado(s)</small></article>
+            <article className="storage-summary-card storage-backup-summary"><HardDrive size={17} /><span>Backups de segurança</span><strong>{formatSize(info.backups.sizeBytes)}</strong><small>{info.backups.count} arquivo(s) gerenciado(s)</small><button type="button" className="settings-icon-action storage-backup-manage" aria-label="Gerenciar backups de segurança" title="Gerenciar backups" onClick={() => setManageBackupsOpen(true)}><Trash2 size={14} /></button></article>
             <article className="storage-summary-card storage-summary-total"><HardDrive size={17} /><span>Total gerenciado</span><strong>{formatSize(info.totalSizeBytes)}</strong></article>
           </div>
           <div className="storage-path-list">
@@ -83,6 +87,7 @@ export function StorageSettings({ onPrepareOperation, onRestored }: StorageSetti
       )}
 
       <div className="settings-subsection"><h4>Backup e restauração</h4><BackupSettings onPrepareOperation={onPrepareOperation} onRestored={onRestored} /></div>
+      {manageBackupsOpen && <ManagedBackupsDialog onClose={() => setManageBackupsOpen(false)} onRefreshStorage={refresh} />}
     </section>
   );
 }

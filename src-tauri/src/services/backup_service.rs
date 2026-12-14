@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use rusqlite::{Connection, OpenFlags, backup::Backup};
@@ -51,6 +51,28 @@ pub struct BackupOperationResult {
     pub attachment_count: usize,
     pub backup_path: String,
     pub safety_backup_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedBackup {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupDeletionFailure {
+    pub file_name: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupDeletionResult {
+    pub deleted_count: usize,
+    pub failures: Vec<BackupDeletionFailure>,
 }
 
 struct WorkDirectory {
@@ -223,6 +245,138 @@ pub fn restore(db: &AppDatabase, requested_path: &str) -> Result<BackupOperation
         backup_path: archive_path.to_string_lossy().to_string(),
         safety_backup_path: Some(safety_backup_path.to_string_lossy().to_string()),
     })
+}
+
+pub fn list_managed(db: &AppDatabase) -> Result<Vec<ManagedBackup>, String> {
+    let _operations = db.lock_operations()?;
+    list_managed_unlocked(db)
+}
+
+pub fn delete_managed(db: &AppDatabase, file_name: &str) -> Result<(), String> {
+    let _operations = db.lock_operations()?;
+    delete_managed_unlocked(db, file_name)
+}
+
+pub fn delete_all_managed(db: &AppDatabase) -> Result<BackupDeletionResult, String> {
+    let _operations = db.lock_operations()?;
+    let backups = list_managed_unlocked(db)?;
+    let mut result = BackupDeletionResult {
+        deleted_count: 0,
+        failures: Vec::new(),
+    };
+    for backup in backups {
+        match delete_managed_unlocked(db, &backup.file_name) {
+            Ok(()) => result.deleted_count += 1,
+            Err(error) => result.failures.push(BackupDeletionFailure {
+                file_name: backup.file_name,
+                error,
+            }),
+        }
+    }
+    Ok(result)
+}
+
+fn list_managed_unlocked(db: &AppDatabase) -> Result<Vec<ManagedBackup>, String> {
+    let backup_dir = existing_managed_backup_directory(db)?;
+    let Some(backup_dir) = backup_dir else {
+        return Ok(Vec::new());
+    };
+    let entries = fs::read_dir(&backup_dir)
+        .map_err(|error| format!("Falha ao listar backups gerenciados: {error}"))?;
+    let mut backups = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Falha ao ler backup gerenciado: {error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Falha ao verificar backup gerenciado: {error}"))?;
+        if file_type.is_symlink()
+            || !file_type.is_file()
+            || !is_managed_backup_name(&entry.file_name())
+        {
+            continue;
+        }
+        let file_name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "A pasta de backups contém um nome de arquivo inválido.".to_string())?;
+        let metadata = entry
+            .metadata()
+            .map_err(|error| format!("Falha ao consultar backup {file_name}: {error}"))?;
+        let created_at = metadata.created().ok().and_then(format_system_time);
+        backups.push(ManagedBackup {
+            file_name,
+            size_bytes: metadata.len(),
+            created_at,
+        });
+    }
+    backups.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+    Ok(backups)
+}
+
+fn delete_managed_unlocked(db: &AppDatabase, file_name: &str) -> Result<(), String> {
+    let backup_dir = existing_managed_backup_directory(db)?
+        .ok_or_else(|| "O diretório de backups gerenciados não existe.".to_string())?;
+    validate_managed_backup_name(file_name)?;
+    let path = backup_dir.join(file_name);
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("O backup {file_name} não existe mais.")
+        } else {
+            format!("Não foi possível acessar o backup {file_name}: {error}")
+        }
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("O item selecionado não é um arquivo regular gerenciado.".to_string());
+    }
+    fs::remove_file(&path)
+        .map_err(|error| format!("Não foi possível excluir o backup {file_name}: {error}"))
+}
+
+fn existing_managed_backup_directory(db: &AppDatabase) -> Result<Option<PathBuf>, String> {
+    let data_dir = data_directory(db)?;
+    let backup_dir = data_dir.join("backups");
+    let metadata = match fs::symlink_metadata(&backup_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Falha ao verificar diretório de backups: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("O diretório de backups não é um diretório gerenciado válido.".to_string());
+    }
+    let canonical_data_dir = fs::canonicalize(&data_dir)
+        .map_err(|error| format!("Falha ao validar diretório de dados: {error}"))?;
+    let canonical_backup_dir = fs::canonicalize(&backup_dir)
+        .map_err(|error| format!("Falha ao validar diretório de backups: {error}"))?;
+    if canonical_backup_dir.parent() != Some(canonical_data_dir.as_path()) {
+        return Err("O diretório de backups está fora dos dados gerenciados.".to_string());
+    }
+    Ok(Some(canonical_backup_dir))
+}
+
+fn is_managed_backup_name(file_name: &std::ffi::OsStr) -> bool {
+    Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("opd"))
+}
+
+fn validate_managed_backup_name(file_name: &str) -> Result<(), String> {
+    let path = Path::new(file_name);
+    if file_name.is_empty()
+        || path.components().count() != 1
+        || !matches!(
+            path.components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+        || !is_managed_backup_name(std::ffi::OsStr::new(file_name))
+    {
+        return Err("O nome do backup gerenciado é inválido.".to_string());
+    }
+    Ok(())
+}
+
+fn format_system_time(value: SystemTime) -> Option<String> {
+    time::OffsetDateTime::from(value).format(&Rfc3339).ok()
 }
 
 fn data_directory(db: &AppDatabase) -> Result<PathBuf, String> {
@@ -1217,8 +1371,9 @@ mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     use super::{
-        CURRENT_SCHEMA_VERSION, MIN_SUPPORTED_SCHEMA_VERSION, export, inspect, restore,
-        sqlite_object_names, upgrade_backup_database, validate_attachment_name,
+        CURRENT_SCHEMA_VERSION, MIN_SUPPORTED_SCHEMA_VERSION, delete_all_managed, delete_managed,
+        export, inspect, list_managed, restore, sqlite_object_names, upgrade_backup_database,
+        validate_attachment_name,
     };
     use crate::database::AppDatabase;
 
@@ -1259,6 +1414,145 @@ mod tests {
             operation_lock: Mutex::new(()),
             path: database_path,
         }
+    }
+
+    #[test]
+    fn lists_only_regular_opd_files_from_managed_backup_directory() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups")).expect("create backups directory");
+        fs::write(data_dir.join("backups/safety.opd"), b"managed").expect("write backup");
+        fs::write(data_dir.join("backups/work.tmp"), b"temporary").expect("write temporary");
+        fs::write(directory.0.join("exported.opd"), b"external").expect("write external backup");
+        let database = test_database(&data_dir);
+
+        let backups = list_managed(&database).expect("list managed backups");
+
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].file_name, "safety.opd");
+        assert_eq!(backups[0].size_bytes, b"managed".len() as u64);
+        if let Some(created_at) = &backups[0].created_at {
+            assert!(
+                time::OffsetDateTime::parse(
+                    created_at,
+                    &time::format_description::well_known::Rfc3339
+                )
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn deletes_one_managed_backup_and_refreshes_storage_metrics() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups")).expect("create backups directory");
+        fs::write(data_dir.join("backups/remove.opd"), b"remove me").expect("write backup");
+        fs::write(data_dir.join("backups/keep.opd"), b"keep me").expect("write backup");
+        let database = test_database(&data_dir);
+
+        delete_managed(&database, "remove.opd").expect("delete managed backup");
+        let remaining = list_managed(&database).expect("list remaining backups");
+        let storage =
+            crate::services::storage_service::inspect(&database).expect("inspect storage");
+
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].file_name, "keep.opd");
+        assert_eq!(storage.backups.count, 1);
+        assert_eq!(storage.backups.size_bytes, b"keep me".len() as u64);
+        assert_eq!(
+            storage.total_size_bytes,
+            storage.database_size_bytes + storage.backups.size_bytes
+        );
+    }
+
+    #[test]
+    fn delete_all_removes_each_managed_backup() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups")).expect("create backups directory");
+        fs::write(data_dir.join("backups/valid.opd"), b"valid").expect("write backup");
+        let database = test_database(&data_dir);
+
+        let result = delete_all_managed(&database).expect("delete all managed backups");
+
+        assert_eq!(result.deleted_count, 1);
+        assert!(result.failures.is_empty());
+        assert!(
+            list_managed(&database)
+                .expect("list remaining backups")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rejects_non_file_backup_and_reports_deletion_failure() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups/not-a-file.opd"))
+            .expect("create directory with backup extension");
+        let database = test_database(&data_dir);
+
+        let error = delete_managed(&database, "not-a-file.opd").expect_err("non-file failure");
+
+        assert!(error.contains("não é um arquivo regular"));
+        assert!(data_dir.join("backups/not-a-file.opd").is_dir());
+    }
+
+    #[test]
+    fn rejects_paths_outside_backup_directory_and_protected_files() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups")).expect("create backups directory");
+        let outside_path = directory.0.join("outside.opd");
+        fs::write(&outside_path, b"external").expect("write external file");
+        let database = test_database(&data_dir);
+
+        assert!(delete_managed(&database, "../outside.opd").is_err());
+        assert!(delete_managed(&database, r"..\outside.opd").is_err());
+        assert!(delete_managed(&database, "opd.sqlite3").is_err());
+        assert!(outside_path.exists());
+        assert!(database.path.exists());
+    }
+
+    #[test]
+    fn reports_missing_backup_without_touching_other_files() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups")).expect("create backups directory");
+        let database = test_database(&data_dir);
+
+        let error = delete_managed(&database, "missing.opd").expect_err("missing backup error");
+
+        assert!(error.contains("não existe mais"));
+        assert!(database.path.exists());
+    }
+
+    #[test]
+    fn managed_backup_deletion_waits_for_restore_operation_lock() {
+        let directory = TestDirectory::create();
+        let data_dir = directory.0.join("data");
+        fs::create_dir_all(data_dir.join("backups")).expect("create backups directory");
+        fs::write(data_dir.join("backups/locked.opd"), b"locked").expect("write backup");
+        let database = std::sync::Arc::new(test_database(&data_dir));
+        let lock = database.lock_operations().expect("acquire operation lock");
+        let worker_database = std::sync::Arc::clone(&database);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).expect("signal worker start");
+            let result = delete_managed(&worker_database, "locked.opd");
+            finished_tx.send(result).expect("send deletion result");
+        });
+
+        started_rx.recv().expect("worker start");
+        assert!(finished_rx.try_recv().is_err());
+        drop(lock);
+        finished_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("deletion finishes after restore lock releases")
+            .expect("delete backup");
+        worker.join().expect("join deletion worker");
     }
 
     #[test]
