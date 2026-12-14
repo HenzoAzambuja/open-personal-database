@@ -1,4 +1,5 @@
 pub mod attachment_service;
+pub(crate) mod backup;
 pub mod backup_service;
 pub mod database_service;
 pub mod folder_service;

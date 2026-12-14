@@ -1,0 +1,10 @@
+pub(crate) const BACKUP_FORMAT_VERSION: u32 = 1;
+pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 8;
+pub(crate) const MIN_SUPPORTED_SCHEMA_VERSION: i32 = 2;
+pub(crate) const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub(crate) const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub(crate) const MAX_DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_ATTACHMENT_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 50_002;
+pub(crate) const MAX_ATTACHMENT_COUNT: usize = 50_000;
