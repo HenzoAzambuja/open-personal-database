@@ -1,9 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
-import {
-  Expand, Eye, FilePlus2, FileText, Heart, PencilLine, Save, Trash2, X,
-} from "lucide-react";
+import { FileText, X } from "lucide-react";
 import { attachmentService } from "../../services/attachmentService";
 import { noteService } from "../../services/noteService";
 import { isSupportedImageMimeType } from "../../lib/attachments";
@@ -31,10 +29,13 @@ import type {
 } from "../../types/models";
 import type { EditorPreferences, ResolvedTheme } from "../../types/preferences";
 import { BacklinksPanel } from "../layout/BacklinksPanel";
-import { EditorStats } from "./EditorStats";
+import { EditorFooter } from "./EditorFooter";
+import { EditorHeader, type EditorViewMode } from "./EditorHeader";
 import { EditorToolbar } from "./EditorToolbar";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { AttachmentPanel } from "./AttachmentPanel";
+import { NoteLinkPickerDialog } from "./NoteLinkPickerDialog";
+import { NoteRelations } from "./NoteRelations";
 
 interface EditorProps {
   note: Note | null;
@@ -63,7 +64,6 @@ interface EditorProps {
   onRemoveTag: (noteId: string, tagId: string) => Promise<void>;
 }
 
-type ViewMode = "edit" | "preview" | "split";
 const AttachmentViewer = lazy(() => import("./AttachmentViewer").then((module) => ({ default: module.AttachmentViewer })));
 
 export function Editor(props: EditorProps) {
@@ -75,7 +75,7 @@ export function Editor(props: EditorProps) {
     setDraftNote((current) => current?.id === note.id ? { ...current, ...patch } : current);
     props.onChange(patch);
   };
-  const [mode, setMode] = useState<ViewMode>("edit");
+  const [mode, setMode] = useState<EditorViewMode>("edit");
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [tagIds, setTagIds] = useState<string[]>([]);
@@ -392,6 +392,16 @@ export function Editor(props: EditorProps) {
     }
   };
 
+  const removeProject = (projectId: string) => {
+    if (!note) return;
+    void props.onRemoveProject(projectId, note.id).then(() => setProjectIds((ids) => ids.filter((item) => item !== projectId))).catch((reason: unknown) => setEditorError(String(reason)));
+  };
+
+  const removeTag = (tagId: string) => {
+    if (!note) return;
+    void props.onRemoveTag(note.id, tagId).then(() => setTagIds((ids) => ids.filter((item) => item !== tagId))).catch((reason: unknown) => setEditorError(String(reason)));
+  };
+
   if (!note) {
     return (
       <div className="empty-editor">
@@ -429,76 +439,36 @@ export function Editor(props: EditorProps) {
     <section className="editor" data-editor-theme={editorTheme} style={editorStyle}>
       {editorError && <p className="editor-error" role="alert">{editorError}</p>}
       {attachmentStatus && <p className="attachment-success" role="status">{attachmentStatus}</p>}
-      <div className="editor-header">
-        <div className="editor-title-area">
-          <input
-            ref={titleInputRef}
-            className="note-title-input"
-            value={note.title}
-            onChange={(event) => updateDraft({ title: event.target.value })}
-            aria-label="Título da nota"
-            placeholder="Sem título"
-          />
-          <div className="note-meta">
-            <select
-              aria-label="Pasta da nota"
-              value={note.folder_id ?? ""}
-              onChange={(event) => updateDraft({ folder_id: event.target.value || null })}
-            >
-              <option value="">Sem pasta</option>
-              {props.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
-            </select>
-            <span>•</span><span>Markdown</span>
-          </div>
-        </div>
-        <div className="editor-actions">
-          <button className={`icon-button ${note.is_favorite ? "is-favorite" : ""}`} onClick={props.onToggleFavorite} title={note.is_favorite ? "Remover das favoritas" : "Marcar como favorita"}>
-            <Heart size={17} fill={note.is_favorite ? "currentColor" : "none"} />
-          </button>
-          <button className="icon-button" onClick={props.onSave} disabled={!props.isDirty || props.isSaving} title="Salvar nota (Ctrl+S)"><Save size={16} /></button>
-          <button className="icon-button danger-icon" onClick={props.onDeleteNote} title="Excluir nota"><Trash2 size={16} /></button>
-          <div className="view-switch">
-            <button className={mode === "edit" ? "view-active" : ""} onClick={() => setMode("edit")} title="Editar"><PencilLine size={15} /></button>
-            <button className={mode === "split" ? "view-active" : ""} onClick={() => setMode("split")} title="Edição e visualização"><FilePlus2 size={15} /></button>
-            <button className={mode === "preview" ? "view-active" : ""} onClick={() => setMode("preview")} title="Visualizar"><Eye size={15} /></button>
-            <button
-              ref={fullscreenButtonRef}
-              type="button"
-              aria-label="Abrir Preview em tela cheia"
-              aria-pressed={isPreviewFullscreen}
-              title="Abrir Preview em tela cheia"
-              onClick={() => setIsPreviewFullscreen(true)}
-            ><Expand size={15} /></button>
-          </div>
-        </div>
-      </div>
+      <EditorHeader
+        title={note.title}
+        folderId={note.folder_id}
+        folders={props.folders}
+        isFavorite={note.is_favorite}
+        isDirty={props.isDirty}
+        isSaving={props.isSaving}
+        mode={mode}
+        isPreviewFullscreen={isPreviewFullscreen}
+        titleInputRef={titleInputRef}
+        fullscreenButtonRef={fullscreenButtonRef}
+        onTitleChange={(title) => updateDraft({ title })}
+        onFolderChange={(folderId) => updateDraft({ folder_id: folderId })}
+        onToggleFavorite={props.onToggleFavorite}
+        onSave={props.onSave}
+        onDeleteNote={props.onDeleteNote}
+        onModeChange={setMode}
+        onOpenFullscreen={() => setIsPreviewFullscreen(true)}
+      />
 
-      <div className="note-relations">
-        <div className="relation-group">
-          {projectIds.map((id) => {
-            const project = props.projects.find((item) => item.id === id);
-            return project ? <span className="relation-chip project-chip" key={id}>{project.name}<button aria-label={`Remover projeto ${project.name}`} onClick={() => {
-              void props.onRemoveProject(id, note.id).then(() => setProjectIds((ids) => ids.filter((item) => item !== id))).catch((reason: unknown) => setEditorError(String(reason)));
-            }}><X size={12} /></button></span> : null;
-          })}
-          <select aria-label="Associar projeto" value="" onChange={(event) => void addProject(event.target.value)}>
-            <option value="">+ Projeto</option>
-            {props.projects.filter((project) => !projectIds.includes(project.id)).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-          </select>
-        </div>
-        <div className="relation-group">
-          {tagIds.map((id) => {
-            const tag = props.tags.find((item) => item.id === id);
-            return tag ? <span className="relation-chip tag-chip" key={id} style={{ borderColor: tag.color || undefined }}>{tag.name}<button aria-label={`Remover tag ${tag.name}`} onClick={() => {
-              void props.onRemoveTag(note.id, id).then(() => setTagIds((ids) => ids.filter((item) => item !== id))).catch((reason: unknown) => setEditorError(String(reason)));
-            }}><X size={12} /></button></span> : null;
-          })}
-          <select aria-label="Associar tag" value="" onChange={(event) => void addTag(event.target.value)}>
-            <option value="">+ Tag</option>
-            {props.tags.filter((tag) => !tagIds.includes(tag.id)).map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-          </select>
-        </div>
-      </div>
+      <NoteRelations
+        projects={props.projects}
+        tags={props.tags}
+        projectIds={projectIds}
+        tagIds={tagIds}
+        onAddProject={addProject}
+        onAddTag={addTag}
+        onRemoveProject={removeProject}
+        onRemoveTag={removeTag}
+      />
 
       {mode !== "preview" && (
         <EditorToolbar
@@ -562,92 +532,28 @@ export function Editor(props: EditorProps) {
         error={props.backlinksError}
         onSelectNote={props.onSelectBacklink}
       />
-      <footer className="editor-footer">
-        {props.preferences.showStatistics && <EditorStats content={note.content} />}
-        <span>{props.isSaving ? "Salvando..." : props.isDirty ? "Salvamento automático pendente" : "Atualizado"}</span>
-      </footer>
+      <EditorFooter
+        content={note.content}
+        showStatistics={props.preferences.showStatistics}
+        isSaving={props.isSaving}
+        isDirty={props.isDirty}
+      />
       {isNotePickerOpen && (
-        <div className="note-link-backdrop" onClick={closeNotePicker}>
-          <section
-            className="note-link-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="note-link-dialog-title"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") closeNotePicker();
-            }}
-          >
-            <div className="note-link-dialog-heading">
-              <div>
-                <h3 id="note-link-dialog-title">
-                  {pendingNoteLinkTitle ? "Resolver referência" : "Ligar a outra nota"}
-                </h3>
-                <p>
-                  {pendingNoteLinkTitle
-                    ? "Escolha o destino de “" + pendingNoteLinkTitle + "” ou crie uma nota com esse título."
-                    : "Escolha uma nota; a ligação usa o ID e sobrevive a renomeações."}
-                </p>
-              </div>
-              <button className="icon-button" aria-label="Fechar" onClick={closeNotePicker}><X size={16} /></button>
-            </div>
-            {!pendingNoteLinkTitle && (
-              <input
-                ref={notePickerInputRef}
-                className="note-link-search"
-                type="search"
-                placeholder="Pesquisar notas..."
-                value={notePickerQuery}
-                onChange={(event) => setNotePickerQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") closeNotePicker();
-                }}
-                aria-label="Pesquisar notas para ligar"
-              />
-            )}
-            <div className="note-link-results">
-              {pendingNoteLinkTitle ? (
-                pendingNoteLinkCandidates.length ? (
-                  pendingNoteLinkCandidates.map((item) => (
-                    <button
-                      className="note-link-candidate"
-                      key={item.id}
-                      disabled={isResolvingNoteLink}
-                      onClick={() => void selectPendingNoteLink(item.id)}
-                    >
-                      <FileText size={15} />
-                      <span>
-                        <strong>{item.title || "Sem título"}</strong>
-                        <small>{describeNoteLinkCandidate(item)}</small>
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <>
-                    <p className="note-link-empty">Nenhuma nota corresponde exatamente a essa referência.</p>
-                    <button
-                      className="note-link-create"
-                      disabled={isResolvingNoteLink}
-                      onClick={() => void createNoteFromPendingLinkAction()}
-                    >
-                      <FilePlus2 size={15} />
-                      <span>Criar nota “{pendingNoteLinkTitle}”</span>
-                    </button>
-                  </>
-                )
-              ) : !availableNotes.length ? (
-                <p className="note-link-empty">Não há outras notas disponíveis. Crie outra nota primeiro.</p>
-              ) : !notePickerResults.length ? (
-                <p className="note-link-empty">Nenhuma nota corresponde à pesquisa.</p>
-              ) : notePickerResults.map((item) => (
-                <button key={item.id} onClick={() => insertNoteLink(item)}>
-                  <FileText size={15} />
-                  <span>{item.title || "Sem título"}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        </div>
+        <NoteLinkPickerDialog
+          pendingNoteLinkTitle={pendingNoteLinkTitle}
+          isResolvingNoteLink={isResolvingNoteLink}
+          candidates={pendingNoteLinkCandidates}
+          availableNotes={availableNotes}
+          searchResults={notePickerResults}
+          query={notePickerQuery}
+          describeCandidate={describeNoteLinkCandidate}
+          searchInputRef={notePickerInputRef}
+          onQueryChange={setNotePickerQuery}
+          onClose={closeNotePicker}
+          onSelectCandidate={selectPendingNoteLink}
+          onCreateNote={createNoteFromPendingLinkAction}
+          onInsertLink={insertNoteLink}
+        />
       )}
       {viewerAttachment && <Suspense fallback={<div className="attachment-viewer-backdrop"><p className="attachment-viewer-message">Carregando visualizador...</p></div>}><AttachmentViewer
         attachments={attachments.filter((attachment) => attachment.mime_type !== "image/svg+xml")}
