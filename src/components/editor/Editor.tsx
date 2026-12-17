@@ -15,11 +15,11 @@ import {
   toggleTaskAtIndex,
   type HeadingLevel,
 } from "../../lib/markdownEditor";
-import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks";
 import { useEditorDraft } from "../../hooks/useEditorDraft";
 import { useEditorViewMode } from "../../hooks/useEditorViewMode";
 import { useNoteAttachments } from "../../hooks/useNoteAttachments";
 import { useNoteRelations } from "../../hooks/useNoteRelations";
+import { useNoteLinkPicker } from "../../hooks/useNoteLinkPicker";
 import { useNoteLinks } from "../../hooks/useNoteLinks";
 import type {
   Attachment,
@@ -83,13 +83,9 @@ export function Editor(props: EditorProps) {
     noteId: note?.id,
   });
   const [editorError, setEditorError] = useState<string | null>(null);
-  const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
   const [selectedHeadingLevel, setSelectedHeadingLevel] = useState<HeadingLevel | null>(null);
-  const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
-  const notePickerInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const currentNoteIdRef = useRef(note?.id);
   const currentContentRef = useRef(note?.content);
@@ -123,18 +119,33 @@ export function Editor(props: EditorProps) {
     resolvePendingNoteLink,
     createNoteFromPendingLink,
   } = noteLinks;
-  const availableNotes = props.notes.filter((item) => item.id !== note?.id);
-  const notePickerResults = availableNotes.filter((item) =>
-    item.title.toLocaleLowerCase().includes(notePickerQuery.trim().toLocaleLowerCase()),
-  );
-  const pendingNoteLinkCandidates = pendingNoteLinkTitle
-    ? findNoteTitleMatches(pendingNoteLinkTitle, props.notes)
-    : [];
-  const describeNoteLinkCandidate = (candidate: Note) => {
-    const folderName = props.folders.find((folder) => folder.id === candidate.folder_id)?.name ?? "Sem pasta";
-    const excerpt = candidate.content.replace(/\s+/g, " ").trim().slice(0, 96);
-    return [folderName, candidate.updated_at, excerpt].filter(Boolean).join(" · ");
-  };
+  const {
+    isNotePickerOpen,
+    notePickerQuery,
+    setNotePickerQuery,
+    availableNotes,
+    notePickerResults,
+    pendingNoteLinkCandidates,
+    describeNoteLinkCandidate,
+    notePickerInputRef,
+    openNotePicker,
+    closeNotePicker,
+    insertNoteLink,
+    navigateFromPreview,
+    selectPendingNoteLink,
+    createNoteFromPendingLinkAction,
+  } = useNoteLinkPicker({
+    note,
+    notes: props.notes,
+    folders: props.folders,
+    textareaRef,
+    pendingNoteLinkTitle,
+    setPendingNoteLinkTitle,
+    resolvePendingNoteLink,
+    createNoteFromPendingLink,
+    updateDraft,
+    onNavigateNote: props.onNavigateNote,
+  });
 
   useEffect(() => {
     setSelectedHeadingLevel(note ? getHeadingLevelAtCursor(note.content, 0) : null);
@@ -293,58 +304,6 @@ export function Editor(props: EditorProps) {
         restoreEditorSelection(insertion.selectionStart, insertion.selectionEnd);
       },
     });
-  };
-
-  const openNotePicker = () => {
-    const textarea = textareaRef.current;
-    noteLinkSelectionRef.current = textarea
-      ? { start: textarea.selectionStart, end: textarea.selectionEnd }
-      : { start: note?.content.length ?? 0, end: note?.content.length ?? 0 };
-    setNotePickerQuery("");
-    setIsNotePickerOpen(true);
-    requestAnimationFrame(() => notePickerInputRef.current?.focus());
-  };
-
-  const closeNotePicker = () => {
-    setIsNotePickerOpen(false);
-    setPendingNoteLinkTitle(null);
-  };
-
-  const insertNoteLink = (target: Note) => {
-    if (!note) return;
-    const selection = noteLinkSelectionRef.current ?? {
-      start: note.content.length,
-      end: note.content.length,
-    };
-    const start = Math.min(selection.start, note.content.length);
-    const end = Math.min(Math.max(selection.end, start), note.content.length);
-    const insertion = insertNoteLinkAtRange(note.content, target.id, start, end);
-    updateDraft({ content: insertion.content });
-    setIsNotePickerOpen(false);
-    requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(insertion.cursor, insertion.cursor);
-    });
-  };
-
-  const navigateFromPreview = (target: NoteLinkTarget) => {
-    if (target.type === "id") {
-      props.onNavigateNote(target);
-      return;
-    }
-    setPendingNoteLinkTitle(target.value);
-    setNotePickerQuery("");
-    setIsNotePickerOpen(true);
-  };
-
-  const selectPendingNoteLink = async (targetId: string) => {
-    if (note && await resolvePendingNoteLink(note.id, targetId)) setIsNotePickerOpen(false);
-  };
-
-  const createNoteFromPendingLinkAction = async () => {
-    if (note && await createNoteFromPendingLink(note.id)) setIsNotePickerOpen(false);
   };
 
   if (!note) {
