@@ -8,9 +8,9 @@ export function useRecentNotes() {
   const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const fetchRecentNotes = useCallback(async (silent: boolean) => {
     const requestId = ++requestIdRef.current;
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     try {
       const result = await noteService.recent();
       if (requestId === requestIdRef.current) {
@@ -23,9 +23,12 @@ export function useRecentNotes() {
       }
       throw reason;
     } finally {
-      if (requestId === requestIdRef.current) setIsLoading(false);
+      if (!silent && requestId === requestIdRef.current) setIsLoading(false);
     }
   }, []);
 
-  return { recentNotes, isLoading, error, refresh };
+  const refresh = useCallback(() => fetchRecentNotes(false), [fetchRecentNotes]);
+  const refreshSilent = useCallback(() => fetchRecentNotes(true), [fetchRecentNotes]);
+
+  return { recentNotes, isLoading, error, refresh, refreshSilent };
 }

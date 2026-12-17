@@ -76,8 +76,12 @@ function App() {
   );
 
   useEffect(() => {
+    void recent.refreshSilent().catch(() => undefined);
+  }, [notes.selectedNote?.id, recent.refreshSilent]);
+
+  useEffect(() => {
     void recent.refresh().catch(() => undefined);
-  }, [notes.selectedNote?.id, recentNotesRevision, recent.refresh]);
+  }, [recentNotesRevision, recent.refresh]);
 
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setActionError(null);
