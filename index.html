@@ -5,21 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#1d2025" />
     <title>Open Personal Database V2</title>
-    <script>
-      (() => {
-        let savedTheme = "system";
-        try {
-          const raw = localStorage.getItem("opd.preferences.v1");
-          savedTheme = raw ? JSON.parse(raw).theme : "system";
-        } catch (error) {
-          console.warn("Could not read saved theme; using the system preference.", error);
-        }
-        const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-        const theme = savedTheme === "light" || savedTheme === "dark" ? savedTheme : prefersDark ? "dark" : "light";
-        document.documentElement.dataset.theme = theme;
-        document.documentElement.style.colorScheme = theme;
-      })();
-    </script>
+    <script type="module" src="/src/lib/themeInit.ts"></script>
   </head>
 
   <body>
