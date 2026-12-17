@@ -7,10 +7,14 @@ export function useRecentNotes() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
+  const loadingRequestIdRef = useRef<number | null>(null);
 
   const fetchRecentNotes = useCallback(async (silent: boolean) => {
     const requestId = ++requestIdRef.current;
-    if (!silent) setIsLoading(true);
+    if (!silent) {
+      setIsLoading(true);
+      loadingRequestIdRef.current = requestId;
+    }
     try {
       const result = await noteService.recent();
       if (requestId === requestIdRef.current) {
@@ -23,7 +27,10 @@ export function useRecentNotes() {
       }
       throw reason;
     } finally {
-      if (!silent && requestId === requestIdRef.current) setIsLoading(false);
+      if (!silent && loadingRequestIdRef.current === requestId) {
+        setIsLoading(false);
+        loadingRequestIdRef.current = null;
+      }
     }
   }, []);
 

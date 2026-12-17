@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRecentNotes } from "../src/hooks/useRecentNotes";
 import { noteService } from "../src/services/noteService";
@@ -108,5 +108,104 @@ describe("useRecentNotes", () => {
     firstSilent.resolve([createNote("a")]);
     await waitFor(() => expect(vi.mocked(noteService.recent)).toHaveBeenCalledTimes(2));
     expect(screen.getByLabelText("Recentes").textContent).toBe("b");
+  });
+
+  it("ends loading when a refresh is followed by a silent refresh", async () => {
+    const conventional = deferred<Note[]>();
+    const silent = deferred<Note[]>();
+    vi.mocked(noteService.recent)
+      .mockReturnValueOnce(conventional.promise)
+      .mockReturnValueOnce(silent.promise);
+    render(<RecentHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await waitFor(() => expect(screen.getByLabelText("Carregando").textContent).toBe("sim"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar silencioso" }));
+    await waitFor(() => expect(vi.mocked(noteService.recent)).toHaveBeenCalledTimes(2));
+
+    silent.resolve([createNote("b")]);
+    await waitFor(() => expect(screen.getByLabelText("Recentes").textContent).toBe("b"));
+
+    conventional.resolve([createNote("a")]);
+    await waitFor(() => expect(screen.getByLabelText("Carregando").textContent).toBe("não"));
+    expect(screen.getByLabelText("Recentes").textContent).toBe("b");
+  });
+
+  it("ends loading when a silent refresh is followed by a refresh", async () => {
+    const silent = deferred<Note[]>();
+    const conventional = deferred<Note[]>();
+    vi.mocked(noteService.recent)
+      .mockReturnValueOnce(silent.promise)
+      .mockReturnValueOnce(conventional.promise);
+    render(<RecentHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar silencioso" }));
+    expect(screen.getByLabelText("Carregando").textContent).toBe("não");
+
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await waitFor(() => expect(screen.getByLabelText("Carregando").textContent).toBe("sim"));
+
+    conventional.resolve([createNote("c")]);
+    await waitFor(() => expect(screen.getByLabelText("Recentes").textContent).toBe("c"));
+    expect(screen.getByLabelText("Carregando").textContent).toBe("não");
+
+    silent.resolve([createNote("s")]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByLabelText("Recentes").textContent).toBe("c");
+    expect(screen.getByLabelText("Carregando").textContent).toBe("não");
+  });
+
+  it("ends loading only with the last of two concurrent refreshes", async () => {
+    const first = deferred<Note[]>();
+    const second = deferred<Note[]>();
+    vi.mocked(noteService.recent)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(<RecentHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await waitFor(() => expect(vi.mocked(noteService.recent)).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText("Carregando").textContent).toBe("sim");
+
+    first.resolve([createNote("a")]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByLabelText("Recentes").textContent).toBe("");
+    expect(screen.getByLabelText("Carregando").textContent).toBe("sim");
+
+    second.resolve([createNote("b")]);
+    await waitFor(() => expect(screen.getByLabelText("Recentes").textContent).toBe("b"));
+    expect(screen.getByLabelText("Carregando").textContent).toBe("não");
+  });
+
+  it("ends loading and reports the error when a refresh fails after a silent refresh", async () => {
+    const silent = deferred<Note[]>();
+    vi.mocked(noteService.recent)
+      .mockReturnValueOnce(silent.promise)
+      .mockRejectedValueOnce(new Error("falha de rede"));
+    render(<RecentHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar silencioso" }));
+    fireEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Falha ao carregar notas recentes: Error: falha de rede",
+      ),
+    );
+    expect(screen.getByLabelText("Carregando").textContent).toBe("não");
+
+    silent.resolve([createNote("s")]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByLabelText("Recentes").textContent).toBe("");
+    expect(screen.getByLabelText("Carregando").textContent).toBe("não");
+    expect(screen.getByRole("alert").textContent).toContain("falha de rede");
   });
 });
