@@ -41,3 +41,33 @@ test("deleting the selected note selects the nearest retained visit", () => {
     selectedId: "spring",
   });
 });
+
+test("deleting a non-selected note preserves the current visit", () => {
+  const result = removeNoteFromHistory(
+    { ids: ["java", "spring", "poo"], index: 2 },
+    "spring",
+  );
+  assert.deepEqual(result, {
+    history: { ids: ["java", "poo"], index: 1 },
+    selectedId: "poo",
+  });
+});
+
+test("deleting a note before the current visit shifts the index without changing selection", () => {
+  const result = removeNoteFromHistory(
+    { ids: ["java", "spring", "poo"], index: 2 },
+    "java",
+  );
+  assert.deepEqual(result, {
+    history: { ids: ["spring", "poo"], index: 1 },
+    selectedId: "poo",
+  });
+});
+
+test("deleting a note absent from history keeps it unchanged", () => {
+  const result = removeNoteFromHistory({ ids: ["java"], index: 0 }, "missing");
+  assert.deepEqual(result, {
+    history: { ids: ["java"], index: 0 },
+    selectedId: "java",
+  });
+});

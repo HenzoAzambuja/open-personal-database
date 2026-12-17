@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/command-palette/CommandPalette";
 import { Editor } from "./components/editor/Editor";
 import { ErrorBanner } from "./components/layout/ErrorBanner";
@@ -37,8 +37,11 @@ import type { Note, NoteLinkTarget, NoteTemplate, Project, SearchFilters, Search
 import "./App.css";
 
 function App() {
-  const notes = useNotes();
   const recent = useRecentNotes();
+  const refreshRecentNotesSilently = useCallback(() => {
+    void recent.refreshSilent().catch(() => undefined);
+  }, [recent.refreshSilent]);
+  const notes = useNotes({ onRecentNotesChanged: refreshRecentNotesSilently });
   const folders = useFolders();
   const projects = useProjects();
   const dashboard = useDashboard();
@@ -70,18 +73,16 @@ function App() {
   const { preferences, resolvedTheme, savePreferences, resetPreferences } = usePreferences();
 
   const backlinks = useBacklinks(notes.selectedNote?.id ?? null, notes.notes);
-  const recentNotesRevision = useMemo(
-    () => JSON.stringify(notes.notes.map(({ id, title }) => [id, title])),
-    [notes.notes],
-  );
 
   useEffect(() => {
-    void recent.refreshSilent().catch(() => undefined);
-  }, [notes.selectedNote?.id, recent.refreshSilent]);
-
-  useEffect(() => {
-    void recent.refresh().catch(() => undefined);
-  }, [recentNotesRevision, recent.refresh]);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void recent.refresh().catch(() => undefined);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [recent.refresh]);
 
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setActionError(null);
@@ -165,32 +166,34 @@ function App() {
 
   const deleteNoteWithConfirmation = useCallback((note: Note) => {
     if (pendingNoteDeletesRef.current.has(note.id)) return;
-    const currentNote = notes.selectedNote?.id === note.id ? notes.selectedNote : note;
+    const selectedNote = notes.selectedNote;
+    const wasSelected = selectedNote?.id === note.id;
+    const currentNote = wasSelected && selectedNote ? selectedNote : note;
     if (!confirmNoteDeletion(currentNote.title)) return;
     pendingNoteDeletesRef.current.add(note.id);
     void run(async () => {
       try {
         await notes.deleteNote(note.id);
         search.refresh();
-        const result = removeNoteFromHistory(noteHistoryRef.current, note.id);
-        updateNoteHistory(result.history);
-        if (result.selectedId) {
-          await navigateToNoteById(result.selectedId, result.history.index);
+        const { history } = removeNoteFromHistory(noteHistoryRef.current, note.id);
+        updateNoteHistory(history);
+        if (wasSelected) {
+          setCollection({ type: "home" });
         }
       } finally {
         pendingNoteDeletesRef.current.delete(note.id);
       }
     });
-  }, [navigateToNoteById, notes.deleteNote, notes.selectedNote, run, search.refresh, updateNoteHistory]);
+  }, [notes.deleteNote, notes.selectedNote, run, search.refresh, setCollection, updateNoteHistory]);
 
   const createNote = useCallback((folderId?: string | null) => {
     setSettingsOpen(false);
     void run(async () => {
       const created = await notes.createNote(folderId ?? null);
-      await navigateToNoteById(created.id);
+      recordNoteNavigation(created.id);
       setCollection(folderId ? { type: "folder", id: folderId } : { type: "all" });
     });
-  }, [navigateToNoteById, notes.createNote, run]);
+  }, [notes.createNote, recordNoteNavigation, run, setCollection]);
 
   const openTemplates = useCallback((mode: "select" | "manage" | "create" = "select", template?: NoteTemplate) => {
     setInitialTemplateId(template?.id ?? null);
@@ -213,16 +216,11 @@ function App() {
       }
       setCollection({ type: "all" });
       setTemplatesDialogMode(null);
-      try {
-        await navigateToNoteById(created.id);
-      } catch (reason) {
-        recordNoteNavigation(created.id);
-        setActionError(`A nota foi criada, mas não pôde ser recarregada: ${String(reason)}`);
-      }
+      recordNoteNavigation(created.id);
     } finally {
       creatingFromTemplateRef.current = false;
     }
-  }, [navigateToNoteById, notes.createNote, projects.addNote, recordNoteNavigation]);
+  }, [notes.createNote, projects.addNote, recordNoteNavigation, setCollection]);
 
   const createFolder = useCallback((parentId?: string | null) => {
     const name = window.prompt("Nome da nova pasta:")?.trim();
@@ -349,10 +347,10 @@ function App() {
       const created = await notes.createNote(null, title);
       await noteService.resolveTitleLink(sourceId, title, created.id);
       backlinks.refresh();
-      await navigateToNoteById(created.id);
+      recordNoteNavigation(created.id);
       setCollection({ type: "all" });
     });
-  }, [backlinks.refresh, navigateToNoteById, notes.createNote, run]);
+  }, [backlinks.refresh, notes.createNote, recordNoteNavigation, run, setCollection]);
 
   const searchShortcutLabel = formatShortcut(preferences.shortcuts.focusSearch, isMacPlatform());
   const error = actionError || notes.error || folders.error || projects.error || tags.error || search.error || collectionError;
