@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
 import { FileText, X } from "lucide-react";
 import { attachmentService } from "../../services/attachmentService";
-import { noteService } from "../../services/noteService";
 import { isSupportedImageMimeType } from "../../lib/attachments";
 import {
   applyHeadingAtRange,
@@ -20,6 +19,7 @@ import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks
 import { useEditorDraft } from "../../hooks/useEditorDraft";
 import { useEditorViewMode } from "../../hooks/useEditorViewMode";
 import { useNoteAttachments } from "../../hooks/useNoteAttachments";
+import { useNoteRelations } from "../../hooks/useNoteRelations";
 import { useNoteLinks } from "../../hooks/useNoteLinks";
 import type {
   Attachment,
@@ -82,8 +82,6 @@ export function Editor(props: EditorProps) {
     focusBehavior: props.preferences.focusBehavior,
     noteId: note?.id,
   });
-  const [projectIds, setProjectIds] = useState<string[]>([]);
-  const [tagIds, setTagIds] = useState<string[]>([]);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [isNotePickerOpen, setIsNotePickerOpen] = useState(false);
   const [selectedHeadingLevel, setSelectedHeadingLevel] = useState<HeadingLevel | null>(null);
@@ -149,26 +147,21 @@ export function Editor(props: EditorProps) {
     }
   }, [note?.id, props.preferences.defaultViewMode, props.preferences.focusBehavior]);
 
-  useEffect(() => {
-    if (!note) {
-      setProjectIds([]);
-      setTagIds([]);
-      return;
-    }
-    let active = true;
-    void Promise.all([
-      noteService.projectIds(note.id),
-      noteService.tagIds(note.id),
-    ]).then(([nextProjects, nextTags]) => {
-      if (!active) return;
-      setProjectIds(nextProjects);
-      setTagIds(nextTags);
-      setEditorError(null);
-    }).catch((reason: unknown) => {
-      if (active) setEditorError(`Não foi possível carregar relações: ${String(reason)}`);
-    });
-    return () => { active = false; };
-  }, [note?.id]);
+  const {
+    projectIds,
+    tagIds,
+    addProject,
+    addTag,
+    removeProject,
+    removeTag,
+  } = useNoteRelations({
+    noteId: note?.id,
+    onAddProject: props.onAddProject,
+    onRemoveProject: props.onRemoveProject,
+    onAddTag: props.onAddTag,
+    onRemoveTag: props.onRemoveTag,
+    onError: setEditorError,
+  });
 
   const insertAtCursor = (prefix: string, suffix: string, placeholder: string) => {
     const textarea = textareaRef.current;
@@ -352,36 +345,6 @@ export function Editor(props: EditorProps) {
 
   const createNoteFromPendingLinkAction = async () => {
     if (note && await createNoteFromPendingLink(note.id)) setIsNotePickerOpen(false);
-  };
-
-  const addProject = async (projectId: string) => {
-    if (!note || !projectId) return;
-    try {
-      await props.onAddProject(projectId, note.id);
-      setProjectIds((current) => current.includes(projectId) ? current : [...current, projectId]);
-    } catch (reason) {
-      setEditorError(`Falha ao associar projeto: ${String(reason)}`);
-    }
-  };
-
-  const addTag = async (tagId: string) => {
-    if (!note || !tagId) return;
-    try {
-      await props.onAddTag(note.id, tagId);
-      setTagIds((current) => current.includes(tagId) ? current : [...current, tagId]);
-    } catch (reason) {
-      setEditorError(`Falha ao associar tag: ${String(reason)}`);
-    }
-  };
-
-  const removeProject = (projectId: string) => {
-    if (!note) return;
-    void props.onRemoveProject(projectId, note.id).then(() => setProjectIds((ids) => ids.filter((item) => item !== projectId))).catch((reason: unknown) => setEditorError(String(reason)));
-  };
-
-  const removeTag = (tagId: string) => {
-    if (!note) return;
-    void props.onRemoveTag(note.id, tagId).then(() => setTagIds((ids) => ids.filter((item) => item !== tagId))).catch((reason: unknown) => setEditorError(String(reason)));
   };
 
   if (!note) {
