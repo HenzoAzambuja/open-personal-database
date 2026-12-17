@@ -1,8 +1,7 @@
 import type { RefObject } from "react";
 import { Expand, Eye, FilePlus2, Heart, PencilLine, Save, Trash2 } from "lucide-react";
 import type { Folder } from "../../types/models";
-
-export type EditorViewMode = "edit" | "preview" | "split";
+import type { EditorViewMode } from "../../types/preferences";
 
 interface EditorHeaderProps {
   title: string;
