@@ -11,7 +11,7 @@ export function EditorFooter({ content, showStatistics, isSaving, isDirty }: Edi
   return (
     <footer className="editor-footer">
       {showStatistics && <EditorStats content={content} />}
-      <span>{isSaving ? "Salvando..." : isDirty ? "Salvamento automático pendente" : "Atualizado"}</span>
+      <span>{isSaving ? "Salvando..." : isDirty ? "Salvamento automático pendente" : null}</span>
     </footer>
   );
 }

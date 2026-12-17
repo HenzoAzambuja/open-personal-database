@@ -17,7 +17,7 @@ export function BacklinksPanel({ notes, isLoading, error, onSelectNote }: Backli
       </div>
       {isLoading ? <p className="backlinks-state">Carregando referências...</p>
         : error ? <p className="backlinks-state backlinks-error" role="alert">{error}</p>
-          : notes.length === 0 ? <p className="backlinks-state">Nenhuma nota faz referência a esta.</p>
+          : notes.length === 0 ? <p className="backlinks-state" />
             : (
               <div className="backlinks-list">
                 {notes.map((note) => (

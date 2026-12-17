@@ -109,7 +109,7 @@ describe("HomePage", () => {
     const { props } = renderHome();
 
     expect(screen.getByRole("heading", { name: "Bom dia" })).toBeTruthy();
-    expect(screen.getByText("Seu espaço de conhecimento")).toBeTruthy();
+    expect(screen.queryByText("Seu espaço de conhecimento")).toBeNull();
     expect(screen.getByText("Ctrl+K")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Buscar notas, tarefas e projetos" }));
@@ -150,7 +150,7 @@ describe("HomePage", () => {
     expect(props.onSelectNote).toHaveBeenCalledWith("n1");
   });
 
-  it("shows the favorite count and opens a favorite note", () => {
+  it("opens a favorite note without showing the favorite count in the subtitle", () => {
     const notes = [
       createNote("f1", {
         title: "Favorita A",
@@ -166,7 +166,7 @@ describe("HomePage", () => {
     ];
     const { props } = renderHome({ notes });
 
-    expect(screen.getByText("2 notas favoritas")).toBeTruthy();
+    expect(screen.queryByText("2 notas favoritas")).toBeNull();
     expect(screen.queryByText("Nota comum")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Abrir nota Favorita A" }));
@@ -202,7 +202,7 @@ describe("HomePage", () => {
     });
     const { props } = renderHome({ dashboardData });
 
-    expect(screen.getByText("2 tarefas em aberto")).toBeTruthy();
+    expect(screen.queryByText("2 tarefas em aberto")).toBeNull();
     expect(screen.getByText("Tarefa urgente")).toBeTruthy();
     expect(screen.getByText("Tarefa pendente")).toBeTruthy();
     expect(screen.getByText("Atrasada · 09/01/2026")).toBeTruthy();

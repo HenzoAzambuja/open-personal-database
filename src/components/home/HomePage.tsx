@@ -61,14 +61,14 @@ function byUpdatedAtDesc(left: { updated_at: string }, right: { updated_at: stri
 function SectionHeading(props: {
   id: string;
   title: string;
-  subtitle: ReactNode;
+  subtitle?: ReactNode;
   action?: ReactNode;
 }) {
   return (
     <div className="home-section-heading">
       <div>
         <h3 id={props.id}>{props.title}</h3>
-        <span>{props.subtitle}</span>
+        {props.subtitle ? <span>{props.subtitle}</span> : null}
       </div>
       {props.action}
     </div>
@@ -157,9 +157,7 @@ export function HomePage(props: HomePageProps) {
     <section className="home-page" aria-labelledby="home-title">
       <div className="home-inner">
         <header className="home-hero">
-          <span className="eyebrow">INÍCIO</span>
           <h2 id="home-title">{greeting}</h2>
-          <p>Seu espaço de conhecimento</p>
         </header>
 
         <button
@@ -206,7 +204,6 @@ export function HomePage(props: HomePageProps) {
           <SectionHeading
             id="home-continue-heading"
             title="Continuar trabalhando"
-            subtitle="Notas abertas ou modificadas recentemente"
             action={
               <button type="button" className="home-link-button" onClick={props.onOpenAllNotes}>
                 Ver todas <ArrowRight size={12} aria-hidden="true" />
@@ -238,9 +235,6 @@ export function HomePage(props: HomePageProps) {
             <SectionHeading
               id="home-favorites-heading"
               title="Favoritas"
-              subtitle={`${favorites.length} ${
-                favorites.length === 1 ? "nota favorita" : "notas favoritas"
-              }`}
               action={
                 <button type="button" className="home-link-button" onClick={props.onOpenFavorites}>
                   Ver favoritas <ArrowRight size={12} aria-hidden="true" />
@@ -276,11 +270,6 @@ export function HomePage(props: HomePageProps) {
             <SectionHeading
               id="home-tasks-heading"
               title="Tarefas pendentes"
-              subtitle={
-                props.dashboardData
-                  ? `${openTaskCount} ${openTaskCount === 1 ? "tarefa em aberto" : "tarefas em aberto"}`
-                  : "Resumo das tarefas em aberto"
-              }
               action={
                 <button type="button" className="home-link-button" onClick={props.onOpenDashboard}>
                   Abrir tarefas <ArrowRight size={12} aria-hidden="true" />
@@ -332,7 +321,6 @@ export function HomePage(props: HomePageProps) {
           <SectionHeading
             id="home-projects-heading"
             title="Projetos recentes"
-            subtitle="Atualizados recentemente"
             action={
               <button type="button" className="home-link-button" onClick={props.onOpenDashboard}>
                 Ver dashboard <ArrowRight size={12} aria-hidden="true" />

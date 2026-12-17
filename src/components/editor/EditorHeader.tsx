@@ -62,7 +62,6 @@ export function EditorHeader({
             <option value="">Sem pasta</option>
             {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
           </select>
-          <span>•</span><span>Markdown</span>
         </div>
       </div>
       <div className="editor-actions">

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   ChevronDown, ChevronRight, FilePlus2, FileText, Folder, FolderPlus, Heart,
-  House, Layers3, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2,
+  House, LayoutDashboard, MoreHorizontal, Plus, Tag as TagIcon, Trash2,
   FolderKanban, Pencil,
 } from "lucide-react";
 import type { Folder as FolderModel, Note, Project, Tag } from "../../types/models";
@@ -209,7 +209,6 @@ export function Sidebar(props: SidebarProps) {
           </div>
         )) : <p className="sidebar-empty">Nenhuma tag criada.</p>}
       </section>
-      <div className="sidebar-footer"><Layers3 size={14} /><span>Armazenamento local SQLite</span></div>
     </aside>
   );
 }

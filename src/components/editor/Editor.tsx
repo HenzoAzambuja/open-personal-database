@@ -396,7 +396,7 @@ export function Editor(props: EditorProps) {
         accept="image/png,image/jpeg,image/gif,image/webp"
         hidden
         onChange={handleToolbarImageSelected}
-        aria-label="Selecionar imagem para inserir no Markdown"
+        aria-label="Inserir imagem"
       />
       <div className={`editor-body mode-${mode}`}>
         {(mode === "edit" || mode === "split") && (
@@ -408,7 +408,7 @@ export function Editor(props: EditorProps) {
             onChange={(event) => updateDraft({ content: event.target.value })}
             onKeyDown={handleEditorKeyDown}
             onSelect={(event) => setSelectedHeadingLevel(getHeadingLevelAtCursor(event.currentTarget.value, event.currentTarget.selectionStart))}
-            placeholder={"# Comece a escrever\n\nUse Markdown para organizar suas ideias..."}
+            placeholder={"# Comece a escrever\n\nUse a formatação para organizar suas ideias..."}
             spellCheck
             aria-label="Conteúdo Markdown"
           />

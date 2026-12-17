@@ -63,7 +63,7 @@ export function EditorToolbar({
   };
 
   return (
-    <div className="editor-toolbar" role="toolbar" aria-label="Formatação Markdown">
+    <div className="editor-toolbar" role="toolbar" aria-label="Formatação">
       <div className="toolbar-group" aria-label="Formatação de texto">
         <label className="toolbar-heading-select" title="Nível do título">
           <Heading1 size={16} aria-hidden="true" />
@@ -140,7 +140,6 @@ export function EditorToolbar({
           <ImagePlus size={16} />
         </button>
       </div>
-      <span className="toolbar-hint">Markdown</span>
     </div>
   );
 }

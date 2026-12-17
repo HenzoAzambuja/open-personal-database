@@ -130,9 +130,7 @@ export function Dashboard({
     <section className="dashboard-page" aria-labelledby="dashboard-title">
       <header className="dashboard-header">
         <div>
-          <span className="eyebrow">VISÃO GERAL</span>
           <h2 id="dashboard-title">Dashboard de Projetos e Tarefas</h2>
-          <p>Acompanhe o andamento dos projetos, prazos e atividades registradas no SQLite.</p>
         </div>
         <button
           type="button"
@@ -156,10 +154,6 @@ export function Dashboard({
         <div className="section-bar">
           <div>
             <h3 id="active-projects-heading">Projetos em destaque</h3>
-            <span>
-              {data.active_projects.length}{" "}
-              {data.active_projects.length === 1 ? "projeto ativo" : "projetos ativos"}
-            </span>
           </div>
         </div>
 
@@ -193,7 +187,6 @@ export function Dashboard({
           <div className="section-bar">
             <div>
               <h3 id="dashboard-tasks-heading">Tarefas</h3>
-              <span>Abra uma tarefa para editar ou acesse o projeto de origem</span>
             </div>
           </div>
 
@@ -261,7 +254,6 @@ export function Dashboard({
           <div className="section-bar">
             <div>
               <h3 id="recent-activities-heading">Atividades recentes</h3>
-              <span>Atualizações de projetos e tarefas</span>
             </div>
           </div>
 

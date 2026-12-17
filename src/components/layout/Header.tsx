@@ -82,7 +82,6 @@ export function Header(props: HeaderProps) {
         <div className="brand-mark"><img src="/logo.png" alt="" aria-hidden="true" /></div>
         <div className="brand-copy">
           <strong>Open Personal Database</strong>
-          <span>Seu espaço pessoal, local e privado</span>
         </div>
       </div>
       <div className="history-controls" aria-label="Histórico interno de notas">
