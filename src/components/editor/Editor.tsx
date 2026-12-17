@@ -17,6 +17,7 @@ import {
   type HeadingLevel,
 } from "../../lib/markdownEditor";
 import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks";
+import { useEditorDraft } from "../../hooks/useEditorDraft";
 import { useNoteAttachments } from "../../hooks/useNoteAttachments";
 import { useNoteLinks } from "../../hooks/useNoteLinks";
 import type {
@@ -67,14 +68,7 @@ interface EditorProps {
 const AttachmentViewer = lazy(() => import("./AttachmentViewer").then((module) => ({ default: module.AttachmentViewer })));
 
 export function Editor(props: EditorProps) {
-  const [draftNote, setDraftNote] = useState<Note | null>(props.note);
-  const note = draftNote?.id === props.note?.id ? draftNote : props.note;
-  useEffect(() => setDraftNote(props.note), [props.note]);
-  const updateDraft = (patch: Parameters<EditorProps["onChange"]>[0]): void => {
-    if (!note) return;
-    setDraftNote((current) => current?.id === note.id ? { ...current, ...patch } : current);
-    props.onChange(patch);
-  };
+  const { note, updateDraft } = useEditorDraft(props.note, props.onChange);
   const [mode, setMode] = useState<EditorViewMode>("edit");
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [projectIds, setProjectIds] = useState<string[]>([]);
