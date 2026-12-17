@@ -18,6 +18,7 @@ import {
 } from "../../lib/markdownEditor";
 import { findNoteTitleMatches, insertNoteLinkAtRange } from "../../lib/noteLinks";
 import { useEditorDraft } from "../../hooks/useEditorDraft";
+import { useEditorViewMode } from "../../hooks/useEditorViewMode";
 import { useNoteAttachments } from "../../hooks/useNoteAttachments";
 import { useNoteLinks } from "../../hooks/useNoteLinks";
 import type {
@@ -31,7 +32,7 @@ import type {
 import type { EditorPreferences, ResolvedTheme } from "../../types/preferences";
 import { BacklinksPanel } from "../layout/BacklinksPanel";
 import { EditorFooter } from "./EditorFooter";
-import { EditorHeader, type EditorViewMode } from "./EditorHeader";
+import { EditorHeader } from "./EditorHeader";
 import { EditorToolbar } from "./EditorToolbar";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { AttachmentPanel } from "./AttachmentPanel";
@@ -69,8 +70,18 @@ const AttachmentViewer = lazy(() => import("./AttachmentViewer").then((module) =
 
 export function Editor(props: EditorProps) {
   const { note, updateDraft } = useEditorDraft(props.note, props.onChange);
-  const [mode, setMode] = useState<EditorViewMode>("edit");
-  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+  const {
+    mode,
+    setMode,
+    isPreviewFullscreen,
+    setIsPreviewFullscreen,
+    fullscreenButtonRef,
+    closeFullscreenButtonRef,
+  } = useEditorViewMode({
+    defaultViewMode: props.preferences.defaultViewMode,
+    focusBehavior: props.preferences.focusBehavior,
+    noteId: note?.id,
+  });
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -79,8 +90,6 @@ export function Editor(props: EditorProps) {
   const [notePickerQuery, setNotePickerQuery] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
-  const closeFullscreenButtonRef = useRef<HTMLButtonElement>(null);
   const noteLinkSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const notePickerInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -130,7 +139,6 @@ export function Editor(props: EditorProps) {
   };
 
   useEffect(() => {
-    setMode(props.preferences.defaultViewMode);
     setSelectedHeadingLevel(note ? getHeadingLevelAtCursor(note.content, 0) : null);
     setEditorError(null);
     setViewerAttachment(null);
@@ -140,26 +148,6 @@ export function Editor(props: EditorProps) {
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [note?.id, props.preferences.defaultViewMode, props.preferences.focusBehavior]);
-
-  useEffect(() => {
-    if (!isPreviewFullscreen) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setIsPreviewFullscreen(false);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    closeFullscreenButtonRef.current?.focus();
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", closeOnEscape);
-      requestAnimationFrame(() => fullscreenButtonRef.current?.focus());
-    };
-  }, [isPreviewFullscreen]);
 
   useEffect(() => {
     if (!note) {
